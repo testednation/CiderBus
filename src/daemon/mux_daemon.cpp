@@ -8,10 +8,14 @@
 #include "../protocol/plist.hpp"
 
 #include <algorithm>
+#include <cctype>
+#include <cstdio>
 #include <cstring>
+#include <fstream>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
+#include <direct.h>
 #include <winsock2.h>
 #include <ws2tcpip.h>
 #ifdef _MSC_VER
@@ -198,6 +202,82 @@ void MuxDaemon::disable_pcap() {
         }
     }
     if (old) old->close();
+}
+
+namespace {
+
+bool is_safe_pair_id(const std::string& id) {
+    if (id.empty() || id.size() > 128) return false;
+    for (unsigned char c : id) {
+        if (!(std::isalnum(c) || c == '-' || c == '_')) return false;
+    }
+    return true;
+}
+
+} // namespace
+
+void MuxDaemon::set_pair_store_dir(const std::string& dir_path) {
+    std::lock_guard<std::mutex> lk(pair_mu_);
+    pair_store_dir_ = dir_path;
+    if (!dir_path.empty()) {
+#ifdef _WIN32
+        ::_mkdir(dir_path.c_str());
+#else
+        (void)::mkdir(dir_path.c_str(), 0700);
+#endif
+    }
+}
+
+bool MuxDaemon::read_pair_record(const std::string& pair_id, std::vector<uint8_t>& out_data) {
+    if (!is_safe_pair_id(pair_id)) return false;
+    std::lock_guard<std::mutex> lk(pair_mu_);
+    auto it = pair_records_.find(pair_id);
+    if (it != pair_records_.end()) {
+        out_data = it->second;
+        return true;
+    }
+    if (!pair_store_dir_.empty()) {
+        std::string p = pair_store_dir_ + "/" + pair_id + ".plist";
+        std::ifstream ifs(p, std::ios::binary | std::ios::ate);
+        if (ifs.is_open()) {
+            auto sz = ifs.tellg();
+            if (sz > 0) {
+                out_data.resize(static_cast<size_t>(sz));
+                ifs.seekg(0);
+                if (ifs.read(reinterpret_cast<char*>(out_data.data()), sz)) {
+                    pair_records_[pair_id] = out_data;
+                    return true;
+                }
+            }
+        }
+    }
+    return false;
+}
+
+bool MuxDaemon::save_pair_record(const std::string& pair_id, const std::vector<uint8_t>& data) {
+    if (!is_safe_pair_id(pair_id) || data.empty()) return false;
+    std::lock_guard<std::mutex> lk(pair_mu_);
+    pair_records_[pair_id] = data;
+    if (!pair_store_dir_.empty()) {
+        std::string p = pair_store_dir_ + "/" + pair_id + ".plist";
+        std::ofstream ofs(p, std::ios::binary | std::ios::trunc);
+        if (!ofs.is_open()) return false;
+        ofs.write(reinterpret_cast<const char*>(data.data()),
+                  static_cast<std::streamsize>(data.size()));
+        return static_cast<bool>(ofs);
+    }
+    return true;
+}
+
+bool MuxDaemon::delete_pair_record(const std::string& pair_id) {
+    if (!is_safe_pair_id(pair_id)) return false;
+    std::lock_guard<std::mutex> lk(pair_mu_);
+    bool existed = (pair_records_.erase(pair_id) > 0);
+    if (!pair_store_dir_.empty()) {
+        std::string p = pair_store_dir_ + "/" + pair_id + ".plist";
+        if (std::remove(p.c_str()) == 0) existed = true;
+    }
+    return existed;
 }
 
 void MuxDaemon::start_accept_and_hotplug() {
@@ -605,6 +685,41 @@ void MuxDaemon::handle_client(int client_fd) {
                 PlistDict resp;
                 resp["BUID"] = "CIDERBUS-HOST-BUID-0001";
                 send_plist_packet(client_fd, hdr.tag, plist_to_xml(PlistValue(std::move(resp))));
+            } else if (msg_type == "ReadPairRecord") {
+                const PlistValue* id_val = parsed->find("PairRecordID");
+                const std::string* pair_id = id_val ? id_val->as_string() : nullptr;
+                std::vector<uint8_t> rec_data;
+                if (!pair_id || pair_id->empty() || !read_pair_record(*pair_id, rec_data)) {
+                    send_plist_packet(client_fd, hdr.tag,
+                                      make_plist_result(usbmuxd_proto::RESULT_BADDEV));
+                } else {
+                    PlistDict resp;
+                    resp["PairRecordData"] = std::move(rec_data);
+                    send_plist_packet(client_fd, hdr.tag, plist_to_xml(PlistValue(std::move(resp))));
+                }
+            } else if (msg_type == "SavePairRecord") {
+                const PlistValue* id_val   = parsed->find("PairRecordID");
+                const PlistValue* data_val = parsed->find("PairRecordData");
+                const std::string* pair_id = id_val ? id_val->as_string() : nullptr;
+                const PlistData* rec_data  = data_val ? data_val->as_data() : nullptr;
+                if (!pair_id || pair_id->empty() || !rec_data ||
+                    !save_pair_record(*pair_id, *rec_data)) {
+                    send_plist_packet(client_fd, hdr.tag,
+                                      make_plist_result(usbmuxd_proto::RESULT_BADCOMMAND));
+                } else {
+                    send_plist_packet(client_fd, hdr.tag,
+                                      make_plist_result(usbmuxd_proto::RESULT_OK));
+                }
+            } else if (msg_type == "DeletePairRecord") {
+                const PlistValue* id_val   = parsed->find("PairRecordID");
+                const std::string* pair_id = id_val ? id_val->as_string() : nullptr;
+                if (!pair_id || pair_id->empty() || !delete_pair_record(*pair_id)) {
+                    send_plist_packet(client_fd, hdr.tag,
+                                      make_plist_result(usbmuxd_proto::RESULT_BADDEV));
+                } else {
+                    send_plist_packet(client_fd, hdr.tag,
+                                      make_plist_result(usbmuxd_proto::RESULT_OK));
+                }
             } else if (msg_type == "Connect") {
                 const PlistValue* dev_val  = parsed->find("DeviceID");
                 const PlistValue* port_val = parsed->find("PortNumber");

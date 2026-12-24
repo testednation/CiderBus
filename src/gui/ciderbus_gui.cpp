@@ -1,12 +1,14 @@
 /**
  * @file ciderbus_gui.cpp
- * @brief Native Win32 GUI & System Tray Control Center for CiderBus.
+ * @brief Native Win32 Tabbed GUI & System Tray Control Center for CiderBus v1.2.0.
  *
  * Compatible with Windows XP SP3 (NT 5.1 x86 / NT 5.2 x64) through Windows 11.
- * Exposes every CiderBus CLI option visually: device enumeration, real-time
- * hotplug, Lockdown device info, Enter/Exit Recovery, USBMux daemon + PCAP
- * packet capture, USB Port Forwarder (iproxy), Windows SCM service control,
- * iBoot commands/getenv/upload, and DFU status/send/abort.
+ * Features:
+ *   - Tab 0: Devices, Lockdown Info, Pair/Unpair, Enter/Exit Recovery & Explorer Shell Namespace
+ *   - Tab 1: USBMux Daemon, Wireshark PCAP, Windows SCM Service & Multi-Port Proxy Manager
+ *   - Tab 2: Interactive AFC File Browser (ls, navigate, pull, push, mkdir, delete, storage info)
+ *   - Tab 3: Live iOS Syslog Streamer, Diagnostics/Battery/Power & Installed Apps JSON/CSV Export
+ *   - Tab 4: Recovery (iBoot) & DFU (SecureROM) Tools with live Win32 progress bar
  */
 
 #ifndef _WIN32
@@ -35,10 +37,15 @@
 #include "../daemon/hotplug.hpp"
 #include "../daemon/mux_daemon.hpp"
 #include "../daemon/port_proxy.hpp"
+#include "../protocol/afc.hpp"
 #include "../protocol/dfu.hpp"
+#include "../protocol/diagnostics.hpp"
+#include "../protocol/install_proxy.hpp"
 #include "../protocol/lockdown.hpp"
 #include "../protocol/pcap_writer.hpp"
 #include "../protocol/recovery.hpp"
+#include "../protocol/syslog_relay.hpp"
+#include "../shell/ciderbus_shell_guid.h"
 #include "../transport/mock_transport.hpp"
 
 namespace {
@@ -49,49 +56,130 @@ constexpr UINT WM_APP_HOTPLUG  = WM_APP + 2;
 constexpr UINT WM_APP_LOG      = WM_APP + 3;
 constexpr UINT WM_APP_PROGRESS = WM_APP + 4;
 constexpr UINT WM_APP_BUSY     = WM_APP + 5;
+constexpr UINT WM_APP_AFC_LIST = WM_APP + 6;
 
 enum ControlId : int {
-    IDC_CHK_MOCK          = 101,
-    IDC_CHK_HOTPLUG       = 102,
-    IDC_BTN_REFRESH       = 103,
-    IDC_BTN_MIN_TRAY      = 104,
-    IDC_LIST_DEVICES      = 105,
+    /* Shared top toolbar & device list */
+    IDC_CHK_MOCK           = 101,
+    IDC_CHK_HOTPLUG        = 102,
+    IDC_BTN_REFRESH        = 103,
+    IDC_BTN_MIN_TRAY       = 104,
+    IDC_LIST_DEVICES       = 105,
+    IDC_TAB_MAIN           = 106,
 
-    IDC_BTN_INFO          = 201,
-    IDC_BTN_COPY_ID       = 202,
-    IDC_BTN_ENTER_REC     = 203,
-    IDC_BTN_EXIT_REC      = 204,
+    /* Tab 0: Devices & Shell */
+    IDC_T0_GRP_LOCK        = 200,
+    IDC_BTN_INFO           = 201,
+    IDC_BTN_COPY_ID        = 202,
+    IDC_BTN_PAIR           = 203,
+    IDC_BTN_UNPAIR         = 204,
+    IDC_BTN_ENTER_REC      = 205,
+    IDC_BTN_EXIT_REC       = 206,
+    IDC_BTN_QUICK_BAT      = 207,
+    IDC_T0_GRP_SHELL       = 208,
+    IDC_T0_LBL_SHELL1      = 209,
+    IDC_BTN_SHELL_REG      = 210,
+    IDC_BTN_SHELL_UNREG    = 211,
+    IDC_BTN_SHELL_OPEN     = 212,
+    IDC_CHK_SHELL_MOCK     = 213,
+    IDC_T0_LBL_SHELL2      = 214,
 
-    IDC_EDIT_DAEMON_PORT  = 301,
-    IDC_BTN_DAEMON_TOGGLE = 302,
-    IDC_CHK_PCAP          = 303,
-    IDC_EDIT_PCAP_PATH    = 304,
-    IDC_BTN_BROWSE_PCAP   = 305,
-    IDC_EDIT_PROXY_LPORT  = 306,
-    IDC_EDIT_PROXY_DPORT  = 307,
-    IDC_BTN_PROXY_TOGGLE  = 308,
-    IDC_BTN_SVC_INSTALL   = 309,
-    IDC_BTN_SVC_UNINSTALL = 310,
+    /* Tab 1: Daemon & Multi-Proxy */
+    IDC_T1_GRP_DAEMON      = 300,
+    IDC_T1_LBL_DPORT       = 301,
+    IDC_EDIT_DAEMON_PORT   = 302,
+    IDC_BTN_DAEMON_TOGGLE  = 303,
+    IDC_CHK_PCAP           = 304,
+    IDC_EDIT_PCAP_PATH     = 305,
+    IDC_BTN_BROWSE_PCAP    = 306,
+    IDC_T1_LBL_SVC         = 307,
+    IDC_BTN_SVC_INSTALL    = 308,
+    IDC_BTN_SVC_UNINSTALL  = 309,
+    IDC_T1_LBL_DTIP        = 310,
+    IDC_T1_GRP_PROXY       = 311,
+    IDC_T1_LBL_LPORT       = 312,
+    IDC_EDIT_PROXY_LPORT   = 313,
+    IDC_T1_LBL_PPORT       = 314,
+    IDC_EDIT_PROXY_DPORT   = 315,
+    IDC_BTN_PROXY_ADD      = 316,
+    IDC_BTN_PROXY_STOP_ONE = 317,
+    IDC_BTN_PROXY_STOP_ALL = 318,
+    IDC_LIST_PROXIES       = 319,
 
-    IDC_EDIT_REC_CMD      = 401,
-    IDC_BTN_REC_SEND      = 402,
-    IDC_BTN_REC_GETENV    = 403,
-    IDC_EDIT_IMG_PATH     = 404,
-    IDC_BTN_BROWSE_IMG    = 405,
-    IDC_BTN_REC_UPLOAD    = 406,
-    IDC_BTN_DFU_SEND      = 407,
-    IDC_BTN_DFU_STATUS    = 408,
-    IDC_BTN_DFU_ABORT     = 409,
+    /* Tab 2: AFC File Browser */
+    IDC_T2_LBL_PATH        = 400,
+    IDC_EDIT_AFC_PATH      = 401,
+    IDC_BTN_AFC_UP         = 402,
+    IDC_BTN_AFC_REFRESH    = 403,
+    IDC_BTN_AFC_MKDIR      = 404,
+    IDC_LIST_AFC           = 405,
+    IDC_BTN_AFC_PULL       = 406,
+    IDC_BTN_AFC_PUSH       = 407,
+    IDC_BTN_AFC_DELETE     = 408,
+    IDC_BTN_AFC_DEVINFO    = 409,
+    IDC_EDIT_AFC_NEWDIR    = 410,
 
-    IDC_EDIT_LOG          = 501,
-    IDC_BTN_CLEAR_LOG     = 502,
-    IDC_PROGRESS          = 503,
-    IDC_LBL_STATUS        = 504,
+    /* Tab 3: Syslog, Diagnostics & Apps */
+    IDC_T3_GRP_SYSLOG      = 500,
+    IDC_T3_LBL_FILTER      = 501,
+    IDC_EDIT_SYSLOG_FILTER = 502,
+    IDC_BTN_SYSLOG_START   = 503,
+    IDC_BTN_SYSLOG_STOP    = 504,
+    IDC_T3_GRP_DIAG        = 505,
+    IDC_BTN_DIAG_BATTERY   = 506,
+    IDC_BTN_DIAG_RESTART   = 507,
+    IDC_BTN_DIAG_SLEEP     = 508,
+    IDC_BTN_DIAG_SHUTDOWN  = 509,
+    IDC_T3_GRP_APPS        = 510,
+    IDC_T3_LBL_APPS        = 511,
+    IDC_CMB_APP_TYPE       = 512,
+    IDC_BTN_APPS_LIST      = 513,
+    IDC_BTN_APPS_JSON      = 514,
+    IDC_BTN_APPS_CSV       = 515,
 
-    IDM_TRAY_SHOW         = 601,
-    IDM_TRAY_REFRESH      = 602,
-    IDM_TRAY_DAEMON       = 603,
-    IDM_TRAY_EXIT         = 604
+    /* Tab 4: Recovery & DFU */
+    IDC_T4_GRP_REC         = 600,
+    IDC_T4_LBL_CMD         = 601,
+    IDC_EDIT_REC_CMD       = 602,
+    IDC_BTN_REC_SEND       = 603,
+    IDC_BTN_REC_GETENV     = 604,
+    IDC_T4_LBL_IMG         = 605,
+    IDC_EDIT_IMG_PATH      = 606,
+    IDC_BTN_BROWSE_IMG     = 607,
+    IDC_BTN_REC_UPLOAD     = 608,
+    IDC_T4_GRP_DFU         = 609,
+    IDC_BTN_DFU_STATUS     = 610,
+    IDC_BTN_DFU_SEND       = 611,
+    IDC_BTN_DFU_ABORT      = 612,
+    IDC_T4_LBL_DFUTIP      = 613,
+
+    /* Shared bottom log & progress */
+    IDC_EDIT_LOG           = 701,
+    IDC_BTN_CLEAR_LOG      = 702,
+    IDC_PROGRESS           = 703,
+    IDC_LBL_STATUS         = 704,
+
+    /* Tray menu */
+    IDM_TRAY_SHOW          = 801,
+    IDM_TRAY_REFRESH       = 802,
+    IDM_TRAY_DAEMON        = 803,
+    IDM_TRAY_EXPLORER      = 804,
+    IDM_TRAY_EXIT          = 805
+};
+
+struct ProxyRule {
+    uint32_t device_id = 0;
+    uint16_t local_port = 0;
+    uint16_t device_port = 0;
+    std::shared_ptr<idevice::MuxSession> session;
+    std::unique_ptr<idevice::PortProxy> proxy;
+};
+
+struct AfcListItem {
+    std::string name;
+    std::string full_path;
+    bool        is_dir = false;
+    uint64_t    size   = 0;
 };
 
 struct AppState {
@@ -104,20 +192,30 @@ struct AppState {
     bool tray_added = false;
 
     bool use_mock = false;
+    int  initial_tab = 0;
+    int  current_tab = 0;
+    std::vector<int> tab_controls[5];
+
     std::shared_ptr<idevice::DriverContext> ctx;
     std::unique_ptr<idevice::HotplugMonitor> hotplug;
     std::unique_ptr<idevice::MuxDaemon> daemon;
-    std::shared_ptr<idevice::MuxSession> proxy_session;
-    std::unique_ptr<idevice::PortProxy> proxy;
+    std::vector<ProxyRule> proxies;
 
     std::vector<idevice::DeviceDescriptor> devices;
+    std::vector<AfcListItem> afc_items;
 
     std::mutex ui_mu;
     std::vector<std::string> pending_logs;
     std::string pending_status;
+    std::vector<AfcListItem> pending_afc_items;
+    std::string pending_afc_path;
+
     std::atomic<bool> worker_busy{false};
     std::atomic<bool> shutting_down{false};
     std::thread worker_thread;
+
+    std::atomic<bool> syslog_stop{true};
+    std::thread syslog_thread;
 };
 
 AppState g_app;
@@ -147,9 +245,7 @@ void post_log(const std::string& line) {
         std::lock_guard<std::mutex> lk(g_app.ui_mu);
         g_app.pending_logs.push_back(line);
     }
-    if (g_app.hwnd) {
-        PostMessageA(g_app.hwnd, WM_APP_LOG, 0, 0);
-    }
+    if (g_app.hwnd) PostMessageA(g_app.hwnd, WM_APP_LOG, 0, 0);
 }
 
 void post_progress(int pct, const std::string& status_text) {
@@ -160,14 +256,15 @@ void post_progress(int pct, const std::string& status_text) {
         std::lock_guard<std::mutex> lk(g_app.ui_mu);
         g_app.pending_status = status_text;
     }
-    if (g_app.hwnd) {
-        PostMessageA(g_app.hwnd, WM_APP_PROGRESS, static_cast<WPARAM>(pct), 0);
-    }
+    if (g_app.hwnd) PostMessageA(g_app.hwnd, WM_APP_PROGRESS, static_cast<WPARAM>(pct), 0);
 }
 
 void set_busy_ui(bool busy) {
     static const int kOpButtons[] = {
-        IDC_BTN_INFO, IDC_BTN_ENTER_REC, IDC_BTN_EXIT_REC,
+        IDC_BTN_INFO, IDC_BTN_PAIR, IDC_BTN_UNPAIR, IDC_BTN_ENTER_REC, IDC_BTN_EXIT_REC, IDC_BTN_QUICK_BAT,
+        IDC_BTN_AFC_REFRESH, IDC_BTN_AFC_UP, IDC_BTN_AFC_MKDIR, IDC_BTN_AFC_PULL, IDC_BTN_AFC_PUSH, IDC_BTN_AFC_DELETE, IDC_BTN_AFC_DEVINFO,
+        IDC_BTN_DIAG_BATTERY, IDC_BTN_DIAG_RESTART, IDC_BTN_DIAG_SLEEP, IDC_BTN_DIAG_SHUTDOWN,
+        IDC_BTN_APPS_LIST, IDC_BTN_APPS_JSON, IDC_BTN_APPS_CSV,
         IDC_BTN_REC_SEND, IDC_BTN_REC_GETENV, IDC_BTN_REC_UPLOAD,
         IDC_BTN_DFU_STATUS, IDC_BTN_DFU_SEND, IDC_BTN_DFU_ABORT,
         IDC_BTN_SVC_INSTALL, IDC_BTN_SVC_UNINSTALL, IDC_CHK_MOCK
@@ -186,9 +283,7 @@ void run_async_task(const std::string& label, std::function<void()> task) {
         append_log("Another USB operation is already in progress. Please wait...");
         return;
     }
-    if (g_app.worker_thread.joinable()) {
-        g_app.worker_thread.join();
-    }
+    if (g_app.worker_thread.joinable()) g_app.worker_thread.join();
     set_busy_ui(true);
     HWND hProg = GetDlgItem(g_app.hwnd, IDC_PROGRESS);
     if (hProg) SendMessageA(hProg, PBM_SETPOS, 0, 0);
@@ -209,51 +304,23 @@ void run_async_task(const std::string& label, std::function<void()> task) {
     });
 }
 
-std::shared_ptr<idevice::DriverContext> create_context(bool mock_mode) {
-    if (!mock_mode) {
-        return idevice::DriverContext::create_default();
+void stop_syslog_stream() {
+    g_app.syslog_stop.store(true);
+    if (g_app.syslog_thread.joinable()) {
+        g_app.syslog_thread.join();
     }
-    auto mock = std::make_shared<idevice::MockUsbTransport>();
+}
 
-    idevice::MockDeviceConfig normal;
-    normal.device_id  = 1;
-    normal.product_id = IDEVICE_PID_IOS_COMPOSITE;
-    normal.serial     = "00008110001A2B3C4D5E6F7A";
-    normal.tcp_services[idevice::LOCKDOWN_PORT] = idevice::MockUsbTransport::make_lockdownd_handler(
-        "CiderBus Test iPhone",
-        "iPhone15,2",
-        "18.2",
-        "00008110-001A2B3C4D5E6F7A");
-    normal.tcp_services[22] = [](std::span<const uint8_t> req) {
-        std::string r = "SSH-2.0-CiderBusMock\r\n" +
-                        std::string(reinterpret_cast<const char*>(req.data()), req.size());
-        return std::vector<uint8_t>(r.begin(), r.end());
-    };
-    mock->add_device(std::move(normal));
-
-    idevice::MockDeviceConfig rec;
-    rec.device_id  = 2;
-    rec.product_id = IDEVICE_PID_RECOVERY_V2;
-    rec.serial     = "CPID:8110 CPRV:10 CPFM:03 SCEP:01 BDID:0C ECID:001A2B3C4D5E6F7A IBFL:3C SRNM:[F2LXYZ1234]";
-    rec.recovery_env["auto-boot"]     = "false";
-    rec.recovery_env["build-version"] = "iBoot-8419.80.7";
-    mock->add_device(std::move(rec));
-
-    idevice::MockDeviceConfig dfu;
-    dfu.device_id  = 3;
-    dfu.product_id = IDEVICE_PID_DFU;
-    dfu.serial     = "CPID:8110 CPRV:10 CPFM:03 SCEP:01 BDID:0C ECID:001A2B3C4D5E6F7A IBFL:3C SRTG:[iBoot-6338.0.0.200.19]";
-    mock->add_device(std::move(dfu));
-
-    return std::make_shared<idevice::DriverContext>(mock);
+std::shared_ptr<idevice::DriverContext> create_context(bool mock_mode) {
+    if (!mock_mode) return idevice::DriverContext::create_default();
+    return std::make_shared<idevice::DriverContext>(
+        idevice::MockUsbTransport::create_demo_transport());
 }
 
 const idevice::DeviceDescriptor* get_selected_device() {
     HWND hList = GetDlgItem(g_app.hwnd, IDC_LIST_DEVICES);
     int sel = static_cast<int>(SendMessageA(hList, LB_GETCURSEL, 0, 0));
-    if (sel < 0 || static_cast<size_t>(sel) >= g_app.devices.size()) {
-        return nullptr;
-    }
+    if (sel < 0 || static_cast<size_t>(sel) >= g_app.devices.size()) return nullptr;
     return &g_app.devices[static_cast<size_t>(sel)];
 }
 
@@ -292,6 +359,28 @@ void refresh_device_list(bool verbose = true) {
     }
 }
 
+void refresh_proxy_list() {
+    HWND hList = GetDlgItem(g_app.hwnd, IDC_LIST_PROXIES);
+    if (!hList) return;
+    SendMessageA(hList, LB_RESETCONTENT, 0, 0);
+    for (size_t i = 0; i < g_app.proxies.size(); ++i) {
+        const auto& r = g_app.proxies[i];
+        std::ostringstream os;
+        os << "#" << (i + 1) << "  127.0.0.1:" << r.local_port
+           << "  ->  device[" << r.device_id << "]:" << r.device_port;
+        SendMessageA(hList, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(os.str().c_str()));
+    }
+}
+
+void stop_all_proxies() {
+    for (auto& r : g_app.proxies) {
+        if (r.proxy) r.proxy->stop();
+        if (r.session) r.session->shutdown();
+    }
+    g_app.proxies.clear();
+    refresh_proxy_list();
+}
+
 void restart_hotplug(bool enabled) {
     if (g_app.hotplug) {
         g_app.hotplug->stop();
@@ -311,11 +400,10 @@ void restart_hotplug(bool enabled) {
 }
 
 void switch_transport(bool mock_mode) {
-    if (g_app.proxy) { g_app.proxy->stop(); g_app.proxy.reset(); }
-    if (g_app.proxy_session) { g_app.proxy_session->shutdown(); g_app.proxy_session.reset(); }
+    stop_syslog_stream();
+    stop_all_proxies();
     if (g_app.daemon) { g_app.daemon->stop(); g_app.daemon.reset(); }
     SetDlgItemTextA(g_app.hwnd, IDC_BTN_DAEMON_TOGGLE, "Start Daemon");
-    SetDlgItemTextA(g_app.hwnd, IDC_BTN_PROXY_TOGGLE, "Start Proxy");
 
     g_app.use_mock = mock_mode;
     g_app.ctx = create_context(mock_mode);
@@ -323,37 +411,6 @@ void switch_transport(bool mock_mode) {
 
     bool hp = (IsDlgButtonChecked(g_app.hwnd, IDC_CHK_HOTPLUG) == BST_CHECKED);
     restart_hotplug(hp);
-}
-
-void run_cli_sibling(const std::string& args) {
-    char exe_dir[MAX_PATH] = {};
-    GetModuleFileNameA(nullptr, exe_dir, MAX_PATH);
-    char* slash = std::strrchr(exe_dir, '\\');
-    std::string cli_path = slash
-        ? std::string(exe_dir, static_cast<size_t>(slash - exe_dir + 1)) + "idevice-usbmuxd.exe"
-        : "idevice-usbmuxd.exe";
-
-    run_async_task("Service (" + args + ")", [cli_path, args]() {
-        std::string cmd = "\"" + cli_path + "\" " + args;
-        STARTUPINFOA si{};
-        si.cb = sizeof(si);
-        si.dwFlags = STARTF_USESHOWWINDOW;
-        si.wShowWindow = SW_HIDE;
-        PROCESS_INFORMATION pi{};
-
-        if (CreateProcessA(nullptr, cmd.data(), nullptr, nullptr, FALSE,
-                           CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
-            WaitForSingleObject(pi.hProcess, 5000);
-            DWORD code = 0;
-            GetExitCodeProcess(pi.hProcess, &code);
-            CloseHandle(pi.hProcess);
-            CloseHandle(pi.hThread);
-            post_log("Service command (" + args + ") exited with code " + std::to_string(code));
-        } else {
-            post_log("Failed to launch " + cli_path + " (ensure idevice-usbmuxd.exe is beside CiderBusGUI.exe)");
-        }
-        post_progress(100, "Ready");
-    });
 }
 
 bool read_file_bytes(const std::string& path, std::vector<uint8_t>& out) {
@@ -364,6 +421,15 @@ bool read_file_bytes(const std::string& path, std::vector<uint8_t>& out) {
     out.resize(static_cast<size_t>(sz));
     ifs.seekg(0);
     return static_cast<bool>(ifs.read(reinterpret_cast<char*>(out.data()), sz));
+}
+
+bool write_file_bytes(const std::string& path, const std::vector<uint8_t>& data) {
+    std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
+    if (!ofs.is_open()) return false;
+    if (!data.empty()) {
+        ofs.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+    }
+    return static_cast<bool>(ofs);
 }
 
 void attach_optional_pcap(const std::shared_ptr<idevice::MuxSession>& sess,
@@ -378,6 +444,55 @@ void attach_optional_pcap(const std::shared_ptr<idevice::MuxSession>& sess,
     }
 }
 
+void run_cli_sibling(const std::string& args) {
+    char exe_dir[MAX_PATH] = {};
+    GetModuleFileNameA(nullptr, exe_dir, MAX_PATH);
+    char* slash = std::strrchr(exe_dir, '\\');
+    std::string cli_path = slash
+        ? std::string(exe_dir, static_cast<size_t>(slash - exe_dir + 1)) + "idevice-usbmuxd.exe"
+        : "idevice-usbmuxd.exe";
+
+    run_async_task("CLI (" + args + ")", [cli_path, args]() {
+        std::string cmd = "\"" + cli_path + "\" " + args;
+        STARTUPINFOA si{};
+        si.cb = sizeof(si);
+        si.dwFlags = STARTF_USESHOWWINDOW;
+        si.wShowWindow = SW_HIDE;
+        PROCESS_INFORMATION pi{};
+
+        if (CreateProcessA(nullptr, cmd.data(), nullptr, nullptr, FALSE,
+                           CREATE_NO_WINDOW, nullptr, nullptr, &si, &pi)) {
+            WaitForSingleObject(pi.hProcess, 5000);
+            DWORD code = 0;
+            GetExitCodeProcess(pi.hProcess, &code);
+            CloseHandle(pi.hProcess);
+            CloseHandle(pi.hThread);
+            post_log("Command (" + args + ") exited with code " + std::to_string(code));
+        } else {
+            post_log("Failed to launch " + cli_path);
+        }
+        post_progress(100, "Ready");
+    });
+}
+
+void toggle_shell_mock_registry(bool enabled) {
+    HKEY hk = nullptr;
+    if (RegCreateKeyExA(HKEY_CURRENT_USER, CIDERBUS_SHELL_REG_KEY, 0, nullptr, 0,
+                        KEY_WRITE, nullptr, &hk, nullptr) == ERROR_SUCCESS) {
+        DWORD v = enabled ? 1u : 0u;
+        RegSetValueExA(hk, "ShellMock", 0, REG_DWORD, reinterpret_cast<const BYTE*>(&v), sizeof(v));
+        RegCloseKey(hk);
+        append_log(std::string("Explorer Shell Mock Mode ") + (enabled ? "ENABLED" : "DISABLED") +
+                   " (HKCU\\Software\\CiderBus\\ShellMock).");
+    }
+}
+
+void open_in_explorer() {
+    std::string target = std::string("::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\::") + CIDERBUS_SHELL_CLSID_STR;
+    ShellExecuteA(g_app.hwnd, "open", "explorer.exe", target.c_str(), nullptr, SW_SHOWNORMAL);
+    append_log("Opened CiderBus Apple Devices in Windows Explorer.");
+}
+
 void toggle_daemon() {
     if (g_app.daemon && g_app.daemon->is_running()) {
         g_app.daemon->stop();
@@ -388,9 +503,7 @@ void toggle_daemon() {
     }
 
     uint16_t port = 27015;
-    try {
-        port = static_cast<uint16_t>(std::stoul(get_ctrl_text(IDC_EDIT_DAEMON_PORT)));
-    } catch (...) {}
+    try { port = static_cast<uint16_t>(std::stoul(get_ctrl_text(IDC_EDIT_DAEMON_PORT))); } catch (...) {}
 
     auto d = std::make_unique<idevice::MuxDaemon>(g_app.ctx);
     if (IsDlgButtonChecked(g_app.hwnd, IDC_CHK_PCAP) == BST_CHECKED) {
@@ -405,27 +518,17 @@ void toggle_daemon() {
     }
     d->scan_devices();
     append_log("USBMux daemon listening on 127.0.0.1:" + std::to_string(d->bound_port()) +
-               " (Hotplug Listen enabled)");
+               " (Hotplug Listen + PairRecord store active)");
     g_app.daemon = std::move(d);
     SetDlgItemTextA(g_app.hwnd, IDC_BTN_DAEMON_TOGGLE, "Stop Daemon");
 }
 
-void toggle_proxy() {
-    if (g_app.proxy && g_app.proxy->is_running()) {
-        g_app.proxy->stop();
-        g_app.proxy.reset();
-        if (g_app.proxy_session) { g_app.proxy_session->shutdown(); g_app.proxy_session.reset(); }
-        SetDlgItemTextA(g_app.hwnd, IDC_BTN_PROXY_TOGGLE, "Start Proxy");
-        append_log("USB Port Proxy stopped.");
-        return;
-    }
-
+void add_proxy_rule() {
     const auto* dev = get_selected_device();
     if (!dev || dev->mode != IDEVICE_MODE_NORMAL) {
-        append_log("Select a Normal-mode device first to start USB Port Proxy.");
+        append_log("Select a Normal-mode device first to add a USB Port Proxy tunnel.");
         return;
     }
-
     uint16_t lport = 2222, dport = 22;
     try {
         lport = static_cast<uint16_t>(std::stoul(get_ctrl_text(IDC_EDIT_PROXY_LPORT)));
@@ -449,82 +552,112 @@ void toggle_proxy() {
         append_log("ERROR: Failed to bind local proxy port " + std::to_string(lport));
         return;
     }
-    append_log("Port Proxy active: 127.0.0.1:" + std::to_string(p->local_port()) +
-               " -> device[" + std::to_string(dev->device_id) + "]:" + std::to_string(dport));
-    g_app.proxy_session = std::move(sess);
-    g_app.proxy = std::move(p);
-    SetDlgItemTextA(g_app.hwnd, IDC_BTN_PROXY_TOGGLE, "Stop Proxy");
+    ProxyRule rule;
+    rule.device_id   = dev->device_id;
+    rule.local_port  = p->local_port();
+    rule.device_port = dport;
+    rule.session     = std::move(sess);
+    rule.proxy       = std::move(p);
+    append_log("Added Port Proxy tunnel: 127.0.0.1:" + std::to_string(rule.local_port) +
+               " -> device[" + std::to_string(rule.device_id) + "]:" + std::to_string(rule.device_port));
+    g_app.proxies.push_back(std::move(rule));
+    refresh_proxy_list();
 }
 
-void show_lockdown_info() {
+void stop_selected_proxy() {
+    HWND hList = GetDlgItem(g_app.hwnd, IDC_LIST_PROXIES);
+    int sel = static_cast<int>(SendMessageA(hList, LB_GETCURSEL, 0, 0));
+    if (sel < 0 || static_cast<size_t>(sel) >= g_app.proxies.size()) {
+        append_log("Select an active proxy tunnel to stop.");
+        return;
+    }
+    auto& r = g_app.proxies[static_cast<size_t>(sel)];
+    if (r.proxy) r.proxy->stop();
+    if (r.session) r.session->shutdown();
+    append_log("Stopped Port Proxy tunnel on 127.0.0.1:" + std::to_string(r.local_port));
+    g_app.proxies.erase(g_app.proxies.begin() + sel);
+    refresh_proxy_list();
+}
+
+void afc_refresh_path(const std::string& path) {
     const auto* dev = get_selected_device();
-    if (!dev) { append_log("Select a device first."); return; }
-    if (dev->mode != IDEVICE_MODE_NORMAL) {
-        append_log("Lockdown Info requires Normal mode. Current mode: " +
-                   std::string(idevice_mode_str(dev->mode)));
+    if (!dev || dev->mode != IDEVICE_MODE_NORMAL) {
+        append_log("Select a Normal-mode device to browse AFC files.");
         return;
     }
     auto ctx = g_app.ctx;
     uint32_t dev_id = dev->device_id;
-    bool pcap_on = (IsDlgButtonChecked(g_app.hwnd, IDC_CHK_PCAP) == BST_CHECKED);
-    std::string pcap_path = get_ctrl_text(IDC_EDIT_PCAP_PATH);
+    std::string clean_path = path.empty() ? "/" : path;
 
-    run_async_task("Lockdown Info", [ctx, dev_id, pcap_on, pcap_path]() {
-        post_progress(25, "Opening USBMux session...");
+    run_async_task("AFC List " + clean_path, [ctx, dev_id, clean_path]() {
+        post_progress(30, "Connecting AFC...");
         idevice_status_t st = IDEVICE_OK;
         auto sess = ctx->open_mux(dev_id, &st);
-        if (!sess) {
-            post_log(std::string("open_mux failed: ") + idevice_status_str(st));
-            post_progress(0, "Ready");
-            return;
-        }
-        attach_optional_pcap(sess, pcap_on, pcap_path, true);
-        post_progress(60, "Querying lockdownd...");
-        auto ld = idevice::LockdownClient::connect(sess, 5000, &st);
-        if (!ld) {
-            post_log(std::string("lockdownd connect failed: ") + idevice_status_str(st));
-            post_progress(0, "Ready");
-            return;
-        }
+        if (!sess) { post_log(std::string("open_mux failed: ") + idevice_status_str(st)); post_progress(0, "Ready"); return; }
+        auto afc = idevice::AfcClient::connect(sess, 5000, &st);
+        if (!afc) { post_log(std::string("AFC connect failed: ") + idevice_status_str(st)); post_progress(0, "Ready"); return; }
 
-        idevice::LockdownDeviceInfo info{};
-        st = ld->get_device_info(info);
+        std::vector<std::string> names;
+        st = afc->read_directory(clean_path, names);
         if (st != IDEVICE_OK) {
-            post_log(std::string("Lockdown GetValue failed: ") + idevice_status_str(st));
+            post_log("AFC read_directory(" + clean_path + ") failed: " + idevice_status_str(st));
             post_progress(0, "Ready");
             return;
         }
-        post_progress(100, "Lockdown info retrieved");
-        post_log("=== Lockdown Info [" + std::to_string(dev_id) + "] ===");
-        post_log("  Name: " + info.device_name + "  |  Model: " + info.product_type +
-                 " (" + info.hardware_model + ")");
-        post_log("  iOS: " + info.product_version + " (" + info.build_version +
-                 ")  |  Arch: " + info.cpu_architecture +
-                 "  |  USBMux v" + std::to_string(sess->protocol_version()));
-        post_log("  Serial: " + info.serial_number + "  |  UDID: " + info.udid);
+        std::vector<AfcListItem> items;
+        items.reserve(names.size());
+        for (const auto& name : names) {
+            std::string full = (clean_path == "/") ? ("/" + name) : (clean_path + "/" + name);
+            idevice::AfcFileInfo fi{};
+            afc->get_file_info(full, fi);
+            items.push_back({name, full, fi.is_dir, fi.size});
+        }
+        {
+            std::lock_guard<std::mutex> lk(g_app.ui_mu);
+            g_app.pending_afc_items = std::move(items);
+            g_app.pending_afc_path  = clean_path;
+        }
+        if (g_app.hwnd && !g_app.shutting_down.load()) {
+            PostMessageA(g_app.hwnd, WM_APP_AFC_LIST, 0, 0);
+        }
+        post_progress(100, "AFC directory loaded");
+        post_log("AFC listed " + clean_path + " (" + std::to_string(names.size()) + " entries).");
     });
 }
 
-void copy_selected_identifier() {
+void query_battery_diagnostics() {
     const auto* dev = get_selected_device();
-    if (!dev) { append_log("Select a device first."); return; }
-    std::string val = !dev->meta.udid.empty() ? dev->meta.udid : dev->serial;
-    if (OpenClipboard(g_app.hwnd)) {
-        EmptyClipboard();
-        HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, val.size() + 1);
-        if (hg) {
-            void* p = GlobalLock(hg);
-            std::memcpy(p, val.c_str(), val.size() + 1);
-            GlobalUnlock(hg);
-            SetClipboardData(CF_TEXT, hg);
-        }
-        CloseClipboard();
-        append_log("Copied to clipboard: " + val);
+    if (!dev || dev->mode != IDEVICE_MODE_NORMAL) {
+        append_log("Select a Normal-mode device for Battery Diagnostics.");
+        return;
     }
+    auto ctx = g_app.ctx;
+    uint32_t dev_id = dev->device_id;
+    run_async_task("Battery Diagnostics", [ctx, dev_id]() {
+        post_progress(40, "Querying diagnostics_relay...");
+        idevice_status_t st = IDEVICE_OK;
+        auto sess = ctx->open_mux(dev_id, &st);
+        if (!sess) { post_log(std::string("open_mux failed: ") + idevice_status_str(st)); post_progress(0, "Ready"); return; }
+        auto diag = idevice::DiagnosticsClient::connect(sess, 5000, &st);
+        if (!diag) { post_log(std::string("diagnostics_relay failed: ") + idevice_status_str(st)); post_progress(0, "Ready"); return; }
+        idevice::BatteryInfo bi{};
+        st = diag->get_battery_diagnostics(bi);
+        if (st != IDEVICE_OK) { post_log(std::string("GasGauge query failed: ") + idevice_status_str(st)); post_progress(0, "Ready"); return; }
+        std::ostringstream os;
+        os << "Battery: " << bi.current_capacity << "% (" << (bi.is_charging ? "Charging" : "Discharging")
+           << ")  |  Cycles: " << bi.cycle_count
+           << "  |  Health: " << bi.max_capacity_mah << "/" << bi.design_capacity_mah << " mAh"
+           << "  |  " << bi.voltage_mv << " mV  |  " << std::fixed << std::setprecision(1) << bi.temperature_c << " C";
+        post_progress(100, "Battery diagnostics complete");
+        post_log(os.str());
+    });
 }
 
-void browse_file_dialog(int target_edit_id, bool save_mode, const char* filter) {
+std::string browse_file_dialog(bool save_mode, const char* filter, const std::string& default_name = {}) {
     char path[MAX_PATH] = {};
+    if (!default_name.empty()) {
+        std::strncpy(path, default_name.c_str(), MAX_PATH - 1);
+    }
     OPENFILENAMEA ofn{};
     ofn.lStructSize = sizeof(ofn);
     ofn.hwndOwner   = g_app.hwnd;
@@ -533,20 +666,33 @@ void browse_file_dialog(int target_edit_id, bool save_mode, const char* filter) 
     ofn.nMaxFile    = MAX_PATH;
     ofn.Flags       = save_mode ? OFN_OVERWRITEPROMPT : OFN_FILEMUSTEXIST;
     BOOL ok = save_mode ? GetSaveFileNameA(&ofn) : GetOpenFileNameA(&ofn);
-    if (ok) {
-        SetDlgItemTextA(g_app.hwnd, target_edit_id, path);
-    }
+    return ok ? std::string(path) : std::string{};
 }
 
 HWND add_ctrl(const char* cls, const char* text, DWORD style,
-              int x, int y, int w, int h, int id, HFONT font = nullptr)
+              int x, int y, int w, int h, int id, HFONT font = nullptr, int tab_idx = -1)
 {
     HWND child = CreateWindowExA(
         0, cls, text, WS_CHILD | WS_VISIBLE | style,
         x, y, w, h, g_app.hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
         GetModuleHandleA(nullptr), nullptr);
     SendMessageA(child, WM_SETFONT, reinterpret_cast<WPARAM>(font ? font : g_app.ui_font), TRUE);
+    if (tab_idx >= 0 && tab_idx < 5) {
+        g_app.tab_controls[tab_idx].push_back(id);
+    }
     return child;
+}
+
+void select_tab(int idx) {
+    if (idx < 0 || idx >= 5) return;
+    g_app.current_tab = idx;
+    for (int t = 0; t < 5; ++t) {
+        int cmd = (t == idx) ? SW_SHOW : SW_HIDE;
+        for (int id : g_app.tab_controls[t]) {
+            HWND h = GetDlgItem(g_app.hwnd, id);
+            if (h) ShowWindow(h, cmd);
+        }
+    }
 }
 
 void create_ui(HWND hwnd) {
@@ -563,72 +709,155 @@ void create_ui(HWND hwnd) {
         DEFAULT_QUALITY, FIXED_PITCH | FF_MODERN, "Courier New");
 
     /* Top Toolbar */
-    add_ctrl("BUTTON", "Use Mock Simulator (Demo Mode)", BS_AUTOCHECKBOX, 14, 10, 220, 22, IDC_CHK_MOCK);
-    add_ctrl("BUTTON", "Auto-Hotplug Watch",             BS_AUTOCHECKBOX, 244, 10, 155, 22, IDC_CHK_HOTPLUG);
-    add_ctrl("BUTTON", "Refresh Devices",                BS_PUSHBUTTON,   542, 7,  126, 26, IDC_BTN_REFRESH);
-    add_ctrl("BUTTON", "Minimize to Tray",               BS_PUSHBUTTON,   676, 7,  124, 26, IDC_BTN_MIN_TRAY);
+    add_ctrl("BUTTON", "Use Mock Simulator (Demo Mode)", BS_AUTOCHECKBOX, 14, 10, 224, 22, IDC_CHK_MOCK);
+    add_ctrl("BUTTON", "Auto-Hotplug Watch",             BS_AUTOCHECKBOX, 246, 10, 155, 22, IDC_CHK_HOTPLUG);
+    add_ctrl("BUTTON", "Refresh Devices",                BS_PUSHBUTTON,   562, 7,  126, 26, IDC_BTN_REFRESH);
+    add_ctrl("BUTTON", "Minimize to Tray",               BS_PUSHBUTTON,   696, 7,  124, 26, IDC_BTN_MIN_TRAY);
 
-    /* Group 1: Connected Devices */
-    add_ctrl("BUTTON", "Connected Apple Mobile Devices (Normal / Recovery / DFU)", BS_GROUPBOX, 12, 38, 788, 144, 0);
+    /* Shared Connected Devices List */
+    add_ctrl("BUTTON", "Connected Apple Mobile Devices (Normal / Recovery / DFU)", BS_GROUPBOX, 12, 38, 808, 108, 0);
     add_ctrl("LISTBOX", "", WS_BORDER | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
-             24, 58, 764, 82, IDC_LIST_DEVICES, g_app.mono_font);
+             24, 58, 784, 78, IDC_LIST_DEVICES, g_app.mono_font);
 
-    add_ctrl("BUTTON", "Device Info (Lockdown)", BS_PUSHBUTTON, 24,  147, 160, 26, IDC_BTN_INFO);
-    add_ctrl("BUTTON", "Copy UDID / ECID",       BS_PUSHBUTTON, 192, 147, 134, 26, IDC_BTN_COPY_ID);
-    add_ctrl("BUTTON", "Enter Recovery",         BS_PUSHBUTTON, 334, 147, 124, 26, IDC_BTN_ENTER_REC);
-    add_ctrl("BUTTON", "Exit Recovery",          BS_PUSHBUTTON, 466, 147, 124, 26, IDC_BTN_EXIT_REC);
+    /* Win32 Tab Control */
+    HWND hTab = add_ctrl(WC_TABCONTROLA, "", TCS_TABS | WS_CLIPSIBLINGS, 12, 154, 808, 294, IDC_TAB_MAIN);
+    const char* kTabTitles[5] = {
+        "Devices && Shell",
+        "Daemon && Multi-Proxy",
+        "AFC File Browser",
+        "Syslog, Diag && Apps",
+        "Recovery && DFU"
+    };
+    for (int i = 0; i < 5; ++i) {
+        TCITEMA ti{};
+        ti.mask    = TCIF_TEXT;
+        ti.pszText = const_cast<LPSTR>(kTabTitles[i]);
+        SendMessageA(hTab, TCM_INSERTITEMA, static_cast<WPARAM>(i), reinterpret_cast<LPARAM>(&ti));
+    }
 
-    /* Group 2: USBMux Daemon, PCAP & Port Proxy */
-    add_ctrl("BUTTON", "USBMux Daemon, Wireshark PCAP && USB Port Forward (iproxy)", BS_GROUPBOX, 12, 190, 788, 126, 0);
+    /* ================= TAB 0: Devices, Pairing & Explorer Shell ================= */
+    add_ctrl("BUTTON", "Lockdown, Pairing && Mode Controls", BS_GROUPBOX, 24, 188, 784, 114, IDC_T0_GRP_LOCK, nullptr, 0);
+    add_ctrl("BUTTON", "Device Info (Lockdown)", BS_PUSHBUTTON, 38,  214, 174, 28, IDC_BTN_INFO,      nullptr, 0);
+    add_ctrl("BUTTON", "Copy UDID / ECID",       BS_PUSHBUTTON, 222, 214, 150, 28, IDC_BTN_COPY_ID,   nullptr, 0);
+    add_ctrl("BUTTON", "Pair Device",            BS_PUSHBUTTON, 382, 214, 130, 28, IDC_BTN_PAIR,      nullptr, 0);
+    add_ctrl("BUTTON", "Unpair Device",          BS_PUSHBUTTON, 522, 214, 130, 28, IDC_BTN_UNPAIR,    nullptr, 0);
 
-    add_ctrl("STATIC", "Daemon Port:", 0, 24, 214, 86, 18, 0);
-    add_ctrl("EDIT", "27015", WS_BORDER | ES_NUMBER, 112, 211, 58, 22, IDC_EDIT_DAEMON_PORT);
-    add_ctrl("BUTTON", "Start Daemon", BS_PUSHBUTTON, 178, 209, 106, 26, IDC_BTN_DAEMON_TOGGLE);
+    add_ctrl("BUTTON", "Enter Recovery",         BS_PUSHBUTTON, 38,  254, 174, 28, IDC_BTN_ENTER_REC, nullptr, 0);
+    add_ctrl("BUTTON", "Exit Recovery",          BS_PUSHBUTTON, 222, 254, 150, 28, IDC_BTN_EXIT_REC,  nullptr, 0);
+    add_ctrl("BUTTON", "Battery Health (Quick)", BS_PUSHBUTTON, 382, 254, 170, 28, IDC_BTN_QUICK_BAT, nullptr, 0);
 
-    add_ctrl("BUTTON", "PCAP:", BS_AUTOCHECKBOX, 296, 211, 58, 22, IDC_CHK_PCAP);
-    add_ctrl("EDIT", "ciderbus_capture.pcap", WS_BORDER | ES_AUTOHSCROLL, 356, 211, 338, 22, IDC_EDIT_PCAP_PATH);
-    add_ctrl("BUTTON", "Browse...", BS_PUSHBUTTON, 702, 209, 86, 26, IDC_BTN_BROWSE_PCAP);
+    add_ctrl("BUTTON", "Windows Explorer Shell Namespace Extension (CiderBusShell.dll)", BS_GROUPBOX,
+             24, 312, 784, 122, IDC_T0_GRP_SHELL, nullptr, 0);
+    add_ctrl("STATIC", "Embed 'CiderBus Apple Devices' directly inside My Computer / This PC to browse iDevice AFC files in Explorer.",
+             0, 38, 336, 756, 18, IDC_T0_LBL_SHELL1, nullptr, 0);
+    add_ctrl("BUTTON", "Register in Explorer",   BS_PUSHBUTTON,   38,  362, 160, 28, IDC_BTN_SHELL_REG,   nullptr, 0);
+    add_ctrl("BUTTON", "Unregister",             BS_PUSHBUTTON,   208, 362, 118, 28, IDC_BTN_SHELL_UNREG, nullptr, 0);
+    add_ctrl("BUTTON", "Open in Explorer",       BS_PUSHBUTTON,   336, 362, 142, 28, IDC_BTN_SHELL_OPEN,  nullptr, 0);
+    add_ctrl("BUTTON", "Enable Explorer Mock Demo", BS_AUTOCHECKBOX, 494, 365, 220, 22, IDC_CHK_SHELL_MOCK, nullptr, 0);
+    add_ctrl("STATIC", "Tip: Works per-machine (Admin) or per-user (HKCU) on Windows XP SP3 through Windows 11.",
+             0, 38, 402, 756, 18, IDC_T0_LBL_SHELL2, nullptr, 0);
 
-    add_ctrl("STATIC", "Proxy Local:", 0, 24, 249, 86, 18, 0);
-    add_ctrl("EDIT", "2222", WS_BORDER | ES_NUMBER, 112, 246, 58, 22, IDC_EDIT_PROXY_LPORT);
-    add_ctrl("STATIC", "Device Port:", 0, 180, 249, 76, 18, 0);
-    add_ctrl("EDIT", "22", WS_BORDER | ES_NUMBER, 258, 246, 58, 22, IDC_EDIT_PROXY_DPORT);
-    add_ctrl("BUTTON", "Start Proxy", BS_PUSHBUTTON, 326, 244, 106, 26, IDC_BTN_PROXY_TOGGLE);
+    /* ================= TAB 1: USBMux Daemon & Multi-Port Proxy ================= */
+    add_ctrl("BUTTON", "USBMux Daemon, Wireshark PCAP && Windows Service", BS_GROUPBOX,
+             24, 188, 784, 102, IDC_T1_GRP_DAEMON, nullptr, 1);
+    add_ctrl("STATIC", "Daemon Port:", 0, 38, 214, 82, 18, IDC_T1_LBL_DPORT, nullptr, 1);
+    add_ctrl("EDIT", "27015", WS_BORDER | ES_NUMBER, 122, 211, 58, 22, IDC_EDIT_DAEMON_PORT, nullptr, 1);
+    add_ctrl("BUTTON", "Start Daemon", BS_PUSHBUTTON, 188, 209, 106, 26, IDC_BTN_DAEMON_TOGGLE, nullptr, 1);
+    add_ctrl("BUTTON", "PCAP:", BS_AUTOCHECKBOX, 306, 211, 56, 22, IDC_CHK_PCAP, nullptr, 1);
+    add_ctrl("EDIT", "ciderbus_capture.pcap", WS_BORDER | ES_AUTOHSCROLL, 364, 211, 336, 22, IDC_EDIT_PCAP_PATH, nullptr, 1);
+    add_ctrl("BUTTON", "Browse...", BS_PUSHBUTTON, 708, 209, 86, 26, IDC_BTN_BROWSE_PCAP, nullptr, 1);
 
-    add_ctrl("STATIC", "Win Service:", 0, 448, 249, 76, 18, 0);
-    add_ctrl("BUTTON", "Install Service",   BS_PUSHBUTTON, 526, 244, 126, 26, IDC_BTN_SVC_INSTALL);
-    add_ctrl("BUTTON", "Uninstall Service", BS_PUSHBUTTON, 660, 244, 128, 26, IDC_BTN_SVC_UNINSTALL);
+    add_ctrl("STATIC", "Win Service:", 0, 38, 252, 82, 18, IDC_T1_LBL_SVC, nullptr, 1);
+    add_ctrl("BUTTON", "Install Service",   BS_PUSHBUTTON, 122, 248, 126, 26, IDC_BTN_SVC_INSTALL,   nullptr, 1);
+    add_ctrl("BUTTON", "Uninstall Service", BS_PUSHBUTTON, 256, 248, 128, 26, IDC_BTN_SVC_UNINSTALL, nullptr, 1);
+    add_ctrl("STATIC", "Serves binary + XML plist usbmuxd clients (Listen + PairRecord store).",
+             0, 396, 252, 400, 18, IDC_T1_LBL_DTIP, nullptr, 1);
 
-    add_ctrl("STATIC", "Tip: Daemon serves binary + XML plist usbmuxd clients (ListDevices, Listen, Connect) on loopback TCP.",
-             0, 24, 284, 760, 18, 0);
+    add_ctrl("BUTTON", "Multi-Port USB Proxy Manager (Concurrent iproxy Tunnels)", BS_GROUPBOX,
+             24, 298, 784, 138, IDC_T1_GRP_PROXY, nullptr, 1);
+    add_ctrl("STATIC", "Local Port:",  0, 38,  324, 70, 18, IDC_T1_LBL_LPORT, nullptr, 1);
+    add_ctrl("EDIT", "2222", WS_BORDER | ES_NUMBER, 110, 321, 58, 22, IDC_EDIT_PROXY_LPORT, nullptr, 1);
+    add_ctrl("STATIC", "Device Port:", 0, 178, 324, 76, 18, IDC_T1_LBL_PPORT, nullptr, 1);
+    add_ctrl("EDIT", "22",   WS_BORDER | ES_NUMBER, 256, 321, 58, 22, IDC_EDIT_PROXY_DPORT, nullptr, 1);
+    add_ctrl("BUTTON", "Add Tunnel",    BS_PUSHBUTTON, 326, 319, 104, 26, IDC_BTN_PROXY_ADD,      nullptr, 1);
+    add_ctrl("BUTTON", "Stop Selected", BS_PUSHBUTTON, 438, 319, 110, 26, IDC_BTN_PROXY_STOP_ONE, nullptr, 1);
+    add_ctrl("BUTTON", "Stop All",      BS_PUSHBUTTON, 556, 319, 86,  26, IDC_BTN_PROXY_STOP_ALL, nullptr, 1);
+    add_ctrl("LISTBOX", "", WS_BORDER | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
+             38, 354, 756, 70, IDC_LIST_PROXIES, g_app.mono_font, 1);
 
-    /* Group 3: Recovery & DFU Tools */
-    add_ctrl("BUTTON", "Recovery (iBoot) && DFU (SecureROM) Tools", BS_GROUPBOX, 12, 324, 788, 98, 0);
+    /* ================= TAB 2: AFC File Browser ================= */
+    add_ctrl("STATIC", "Path:", 0, 26, 196, 38, 18, IDC_T2_LBL_PATH, nullptr, 2);
+    add_ctrl("EDIT", "/", WS_BORDER | ES_AUTOHSCROLL, 66, 193, 320, 22, IDC_EDIT_AFC_PATH, nullptr, 2);
+    add_ctrl("BUTTON", "Up",         BS_PUSHBUTTON, 394, 191, 52, 26, IDC_BTN_AFC_UP,      nullptr, 2);
+    add_ctrl("BUTTON", "List / Go",  BS_PUSHBUTTON, 452, 191, 82, 26, IDC_BTN_AFC_REFRESH, nullptr, 2);
+    add_ctrl("EDIT", "NewFolder", WS_BORDER | ES_AUTOHSCROLL, 544, 193, 152, 22, IDC_EDIT_AFC_NEWDIR, nullptr, 2);
+    add_ctrl("BUTTON", "New Folder", BS_PUSHBUTTON, 702, 191, 104, 26, IDC_BTN_AFC_MKDIR,  nullptr, 2);
 
-    add_ctrl("STATIC", "iBoot Cmd/Var:", 0, 24, 348, 88, 18, 0);
-    add_ctrl("EDIT", "build-version", WS_BORDER | ES_AUTOHSCROLL, 116, 345, 306, 22, IDC_EDIT_REC_CMD);
-    add_ctrl("BUTTON", "Send iBoot Cmd", BS_PUSHBUTTON, 430, 343, 116, 26, IDC_BTN_REC_SEND);
-    add_ctrl("BUTTON", "GetEnv",         BS_PUSHBUTTON, 554, 343, 74,  26, IDC_BTN_REC_GETENV);
-    add_ctrl("BUTTON", "DFU Status",     BS_PUSHBUTTON, 636, 343, 78,  26, IDC_BTN_DFU_STATUS);
-    add_ctrl("BUTTON", "DFU Abort",      BS_PUSHBUTTON, 720, 343, 68,  26, IDC_BTN_DFU_ABORT);
+    add_ctrl("LISTBOX", "", WS_BORDER | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
+             26, 224, 780, 174, IDC_LIST_AFC, g_app.mono_font, 2);
 
-    add_ctrl("STATIC", "Image File:", 0, 24, 383, 88, 18, 0);
-    add_ctrl("EDIT", "", WS_BORDER | ES_AUTOHSCROLL, 116, 380, 306, 22, IDC_EDIT_IMG_PATH);
-    add_ctrl("BUTTON", "Browse...",       BS_PUSHBUTTON, 430, 378, 82,  26, IDC_BTN_BROWSE_IMG);
-    add_ctrl("BUTTON", "Recovery Upload", BS_PUSHBUTTON, 520, 378, 130, 26, IDC_BTN_REC_UPLOAD);
-    add_ctrl("BUTTON", "DFU Send Image",  BS_PUSHBUTTON, 658, 378, 130, 26, IDC_BTN_DFU_SEND);
+    add_ctrl("BUTTON", "Download (Pull)...", BS_PUSHBUTTON, 26,  406, 146, 28, IDC_BTN_AFC_PULL,    nullptr, 2);
+    add_ctrl("BUTTON", "Upload (Push)...",   BS_PUSHBUTTON, 180, 406, 136, 28, IDC_BTN_AFC_PUSH,    nullptr, 2);
+    add_ctrl("BUTTON", "Delete Selected",    BS_PUSHBUTTON, 324, 406, 128, 28, IDC_BTN_AFC_DELETE,  nullptr, 2);
+    add_ctrl("BUTTON", "Storage Info",       BS_PUSHBUTTON, 460, 406, 114, 28, IDC_BTN_AFC_DEVINFO, nullptr, 2);
 
-    /* Group 4: Live Activity Log & Transfer Progress */
-    add_ctrl("BUTTON", "Live Activity Log && Transfer Progress", BS_GROUPBOX, 12, 430, 788, 178, 0);
+    /* ================= TAB 3: Syslog, Diagnostics & Apps ================= */
+    add_ctrl("BUTTON", "Live iOS Syslog Streamer (com.apple.syslog_relay)", BS_GROUPBOX,
+             24, 188, 784, 72, IDC_T3_GRP_SYSLOG, nullptr, 3);
+    add_ctrl("STATIC", "Filter:", 0, 38, 218, 46, 18, IDC_T3_LBL_FILTER, nullptr, 3);
+    add_ctrl("EDIT", "", WS_BORDER | ES_AUTOHSCROLL, 86, 215, 420, 22, IDC_EDIT_SYSLOG_FILTER, nullptr, 3);
+    add_ctrl("BUTTON", "Start Syslog", BS_PUSHBUTTON, 518, 213, 124, 26, IDC_BTN_SYSLOG_START, nullptr, 3);
+    add_ctrl("BUTTON", "Stop Syslog",  BS_PUSHBUTTON, 650, 213, 124, 26, IDC_BTN_SYSLOG_STOP,  nullptr, 3);
+
+    add_ctrl("BUTTON", "Diagnostics && Power Controls (com.apple.mobile.diagnostics_relay)", BS_GROUPBOX,
+             24, 268, 784, 74, IDC_T3_GRP_DIAG, nullptr, 3);
+    add_ctrl("BUTTON", "Battery Health",  BS_PUSHBUTTON, 38,  298, 150, 28, IDC_BTN_DIAG_BATTERY,  nullptr, 3);
+    add_ctrl("BUTTON", "Restart Device",  BS_PUSHBUTTON, 198, 298, 140, 28, IDC_BTN_DIAG_RESTART,  nullptr, 3);
+    add_ctrl("BUTTON", "Sleep Device",    BS_PUSHBUTTON, 348, 298, 140, 28, IDC_BTN_DIAG_SLEEP,    nullptr, 3);
+    add_ctrl("BUTTON", "Shutdown Device", BS_PUSHBUTTON, 498, 298, 150, 28, IDC_BTN_DIAG_SHUTDOWN, nullptr, 3);
+
+    add_ctrl("BUTTON", "Installed Apps Inspector (com.apple.mobile.installation_proxy)", BS_GROUPBOX,
+             24, 350, 784, 84, IDC_T3_GRP_APPS, nullptr, 3);
+    add_ctrl("STATIC", "App Type:", 0, 38, 384, 68, 18, IDC_T3_LBL_APPS, nullptr, 3);
+    HWND hCmb = add_ctrl("COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL, 110, 380, 120, 100, IDC_CMB_APP_TYPE, nullptr, 3);
+    SendMessageA(hCmb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("Any"));
+    SendMessageA(hCmb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("User"));
+    SendMessageA(hCmb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("System"));
+    SendMessageA(hCmb, CB_SETCURSEL, 0, 0);
+    add_ctrl("BUTTON", "List Installed Apps", BS_PUSHBUTTON, 244, 378, 154, 28, IDC_BTN_APPS_LIST, nullptr, 3);
+    add_ctrl("BUTTON", "Export JSON...",      BS_PUSHBUTTON, 408, 378, 130, 28, IDC_BTN_APPS_JSON, nullptr, 3);
+    add_ctrl("BUTTON", "Export CSV...",       BS_PUSHBUTTON, 548, 378, 130, 28, IDC_BTN_APPS_CSV,  nullptr, 3);
+
+    /* ================= TAB 4: Recovery & DFU ================= */
+    add_ctrl("BUTTON", "Recovery Mode (iBoot)", BS_GROUPBOX, 24, 188, 784, 114, IDC_T4_GRP_REC, nullptr, 4);
+    add_ctrl("STATIC", "iBoot Cmd/Var:", 0, 38, 216, 92, 18, IDC_T4_LBL_CMD, nullptr, 4);
+    add_ctrl("EDIT", "build-version", WS_BORDER | ES_AUTOHSCROLL, 132, 213, 390, 22, IDC_EDIT_REC_CMD, nullptr, 4);
+    add_ctrl("BUTTON", "Send iBoot Cmd", BS_PUSHBUTTON, 532, 211, 132, 26, IDC_BTN_REC_SEND,   nullptr, 4);
+    add_ctrl("BUTTON", "GetEnv",         BS_PUSHBUTTON, 672, 211, 120, 26, IDC_BTN_REC_GETENV, nullptr, 4);
+
+    add_ctrl("STATIC", "Image File:", 0, 38, 256, 92, 18, IDC_T4_LBL_IMG, nullptr, 4);
+    add_ctrl("EDIT", "", WS_BORDER | ES_AUTOHSCROLL, 132, 253, 390, 22, IDC_EDIT_IMG_PATH, nullptr, 4);
+    add_ctrl("BUTTON", "Browse...",       BS_PUSHBUTTON, 532, 251, 100, 26, IDC_BTN_BROWSE_IMG, nullptr, 4);
+    add_ctrl("BUTTON", "Recovery Upload", BS_PUSHBUTTON, 640, 251, 152, 26, IDC_BTN_REC_UPLOAD, nullptr, 4);
+
+    add_ctrl("BUTTON", "DFU Mode (SecureROM USB DFU 1.1)", BS_GROUPBOX, 24, 312, 784, 116, IDC_T4_GRP_DFU, nullptr, 4);
+    add_ctrl("BUTTON", "DFU Status",     BS_PUSHBUTTON, 38,  342, 150, 28, IDC_BTN_DFU_STATUS, nullptr, 4);
+    add_ctrl("BUTTON", "DFU Send Image", BS_PUSHBUTTON, 198, 342, 160, 28, IDC_BTN_DFU_SEND,   nullptr, 4);
+    add_ctrl("BUTTON", "DFU Abort",      BS_PUSHBUTTON, 368, 342, 140, 28, IDC_BTN_DFU_ABORT,  nullptr, 4);
+    add_ctrl("STATIC", "Tip: Choose an Image File above, select a DFU-mode device, and click DFU Send Image (2048B blocks with live progress).",
+             0, 38, 386, 756, 18, IDC_T4_LBL_DFUTIP, nullptr, 4);
+
+    /* ================= Shared Bottom Activity Log & Progress ================= */
+    add_ctrl("BUTTON", "Live Activity Log && Transfer Progress", BS_GROUPBOX, 12, 456, 808, 184, 0);
     add_ctrl("EDIT", "", WS_BORDER | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
-             24, 450, 764, 112, IDC_EDIT_LOG, g_app.mono_font);
-    add_ctrl("STATIC", "Ready", SS_ENDELLIPSIS, 24, 574, 210, 18, IDC_LBL_STATUS);
-    HWND hProg = add_ctrl(PROGRESS_CLASSA, "", PBS_SMOOTH, 240, 572, 454, 20, IDC_PROGRESS);
+             24, 476, 784, 120, IDC_EDIT_LOG, g_app.mono_font);
+    add_ctrl("STATIC", "Ready", SS_ENDELLIPSIS, 24, 608, 220, 18, IDC_LBL_STATUS);
+    HWND hProg = add_ctrl(PROGRESS_CLASSA, "", PBS_SMOOTH, 250, 606, 464, 20, IDC_PROGRESS);
     if (hProg) {
         SendMessageA(hProg, PBM_SETRANGE32, 0, 100);
         SendMessageA(hProg, PBM_SETPOS, 0, 0);
     }
-    add_ctrl("BUTTON", "Clear Log", BS_PUSHBUTTON, 702, 569, 86, 26, IDC_BTN_CLEAR_LOG);
+    add_ctrl("BUTTON", "Clear Log", BS_PUSHBUTTON, 722, 603, 86, 26, IDC_BTN_CLEAR_LOG);
 
     /* System Tray Icon */
     g_app.nid.cbSize           = sizeof(g_app.nid);
@@ -638,15 +867,16 @@ void create_ui(HWND hwnd) {
     g_app.nid.uCallbackMessage = WM_APP_TRAY;
     g_app.nid.hIcon            = g_app.icon_small ? g_app.icon_small
                                                   : LoadIconA(nullptr, IDI_APPLICATION);
-    std::strncpy(g_app.nid.szTip, "CiderBus v1.1.1 - Apple Mobile Device Driver", sizeof(g_app.nid.szTip) - 1);
+    std::strncpy(g_app.nid.szTip, "CiderBus v1.2.0 - Apple Mobile Device Driver", sizeof(g_app.nid.szTip) - 1);
     g_app.tray_added = (Shell_NotifyIconA(NIM_ADD, &g_app.nid) != FALSE);
 
     CheckDlgButton(hwnd, IDC_CHK_HOTPLUG, BST_CHECKED);
-    if (g_app.use_mock) {
-        CheckDlgButton(hwnd, IDC_CHK_MOCK, BST_CHECKED);
-    }
+    if (g_app.use_mock) CheckDlgButton(hwnd, IDC_CHK_MOCK, BST_CHECKED);
 
-    append_log("CiderBus v1.1.1 Control Center started (Windows XP SP3 - Windows 11 compatible).");
+    SendMessageA(hTab, TCM_SETCURSEL, static_cast<WPARAM>(g_app.initial_tab), 0);
+    select_tab(g_app.initial_tab);
+
+    append_log("CiderBus v1.2.0 Control Center started (XP SP3 - Win 11 | Explorer Shell + AFC + Syslog + Multi-Proxy).");
     switch_transport(g_app.use_mock);
 }
 
@@ -655,6 +885,7 @@ void show_tray_menu(HWND hwnd) {
     GetCursorPos(&pt);
     HMENU menu = CreatePopupMenu();
     AppendMenuA(menu, MF_STRING, IDM_TRAY_SHOW,    "Open CiderBus Control Center");
+    AppendMenuA(menu, MF_STRING, IDM_TRAY_EXPLORER,"Browse Devices in Windows Explorer");
     AppendMenuA(menu, MF_STRING, IDM_TRAY_REFRESH, "Refresh Devices");
     AppendMenuA(menu, MF_STRING, IDM_TRAY_DAEMON,
                 (g_app.daemon && g_app.daemon->is_running()) ? "Stop USBMux Daemon" : "Start USBMux Daemon");
@@ -672,6 +903,15 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         create_ui(hwnd);
         return 0;
 
+    case WM_NOTIFY: {
+        auto* nm = reinterpret_cast<NMHDR*>(lp);
+        if (nm && nm->idFrom == IDC_TAB_MAIN && nm->code == TCN_SELCHANGE) {
+            int sel = static_cast<int>(SendMessageA(nm->hwndFrom, TCM_GETCURSEL, 0, 0));
+            select_tab(sel);
+        }
+        return 0;
+    }
+
     case WM_APP_HOTPLUG:
         refresh_device_list(false);
         return 0;
@@ -682,31 +922,46 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             std::lock_guard<std::mutex> lk(g_app.ui_mu);
             batch.swap(g_app.pending_logs);
         }
-        for (const auto& line : batch) {
-            append_log(line);
-        }
+        for (const auto& line : batch) append_log(line);
         return 0;
     }
 
     case WM_APP_PROGRESS: {
         HWND hProg = GetDlgItem(hwnd, IDC_PROGRESS);
-        if (hProg) {
-            SendMessageA(hProg, PBM_SETPOS, wp, 0);
-        }
+        if (hProg) SendMessageA(hProg, PBM_SETPOS, wp, 0);
         std::string status;
         {
             std::lock_guard<std::mutex> lk(g_app.ui_mu);
             status = g_app.pending_status;
         }
-        if (!status.empty()) {
-            SetDlgItemTextA(hwnd, IDC_LBL_STATUS, status.c_str());
-        }
+        if (!status.empty()) SetDlgItemTextA(hwnd, IDC_LBL_STATUS, status.c_str());
         return 0;
     }
 
     case WM_APP_BUSY:
         set_busy_ui(wp != 0);
         return 0;
+
+    case WM_APP_AFC_LIST: {
+        std::vector<AfcListItem> items;
+        std::string cur_path;
+        {
+            std::lock_guard<std::mutex> lk(g_app.ui_mu);
+            items.swap(g_app.pending_afc_items);
+            cur_path = g_app.pending_afc_path;
+        }
+        g_app.afc_items = std::move(items);
+        SetDlgItemTextA(hwnd, IDC_EDIT_AFC_PATH, cur_path.c_str());
+        HWND hList = GetDlgItem(hwnd, IDC_LIST_AFC);
+        SendMessageA(hList, LB_RESETCONTENT, 0, 0);
+        for (const auto& it : g_app.afc_items) {
+            std::ostringstream os;
+            os << (it.is_dir ? "[DIR]   " : "[FILE]  ")
+               << std::setw(10) << it.size << " B   " << it.name;
+            SendMessageA(hList, LB_ADDSTRING, 0, reinterpret_cast<LPARAM>(os.str().c_str()));
+        }
+        return 0;
+    }
 
     case WM_APP_TRAY:
         if (lp == WM_LBUTTONDBLCLK) {
@@ -718,8 +973,20 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         return 0;
 
-    case WM_COMMAND:
-        switch (LOWORD(wp)) {
+    case WM_COMMAND: {
+        const int id   = LOWORD(wp);
+        const int code = HIWORD(wp);
+
+        if (id == IDC_LIST_AFC && code == LBN_DBLCLK) {
+            HWND hList = GetDlgItem(hwnd, IDC_LIST_AFC);
+            int sel = static_cast<int>(SendMessageA(hList, LB_GETCURSEL, 0, 0));
+            if (sel >= 0 && static_cast<size_t>(sel) < g_app.afc_items.size() && g_app.afc_items[static_cast<size_t>(sel)].is_dir) {
+                afc_refresh_path(g_app.afc_items[static_cast<size_t>(sel)].full_path);
+            }
+            return 0;
+        }
+
+        switch (id) {
         case IDC_CHK_MOCK:
             switch_transport(IsDlgButtonChecked(hwnd, IDC_CHK_MOCK) == BST_CHECKED);
             return 0;
@@ -741,30 +1008,91 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             ShowWindow(hwnd, SW_RESTORE);
             SetForegroundWindow(hwnd);
             return 0;
+        case IDM_TRAY_EXPLORER:
+        case IDC_BTN_SHELL_OPEN:
+            open_in_explorer();
+            return 0;
         case IDM_TRAY_EXIT:
             DestroyWindow(hwnd);
             return 0;
-        case IDC_BTN_INFO:
-            show_lockdown_info();
-            return 0;
-        case IDC_BTN_COPY_ID:
-            copy_selected_identifier();
-            return 0;
-        case IDC_BTN_ENTER_REC: {
+
+        /* Tab 0 */
+        case IDC_BTN_INFO: {
             const auto* dev = get_selected_device();
-            if (!dev || dev->mode != IDEVICE_MODE_NORMAL) {
-                append_log("Select a Normal-mode device for Enter Recovery.");
-                return 0;
-            }
+            if (!dev || dev->mode != IDEVICE_MODE_NORMAL) { append_log("Select a Normal-mode device for Lockdown Info."); return 0; }
             auto ctx = g_app.ctx;
             uint32_t dev_id = dev->device_id;
-            run_async_task("Enter Recovery", [ctx, dev_id]() {
-                post_progress(35, "Connecting lockdownd...");
+            bool pcap_on = (IsDlgButtonChecked(hwnd, IDC_CHK_PCAP) == BST_CHECKED);
+            std::string pcap_path = get_ctrl_text(IDC_EDIT_PCAP_PATH);
+            run_async_task("Lockdown Info", [ctx, dev_id, pcap_on, pcap_path]() {
+                post_progress(30, "Querying lockdownd...");
+                idevice_status_t st = IDEVICE_OK;
+                auto sess = ctx->open_mux(dev_id, &st);
+                if (!sess) { post_log(std::string("open_mux failed: ") + idevice_status_str(st)); post_progress(0, "Ready"); return; }
+                attach_optional_pcap(sess, pcap_on, pcap_path, true);
+                auto ld = idevice::LockdownClient::connect(sess, 5000, &st);
+                if (!ld) { post_log(std::string("lockdownd connect failed: ") + idevice_status_str(st)); post_progress(0, "Ready"); return; }
+                idevice::LockdownDeviceInfo info{};
+                st = ld->get_device_info(info);
+                if (st != IDEVICE_OK) { post_log(std::string("GetValue failed: ") + idevice_status_str(st)); post_progress(0, "Ready"); return; }
+                post_progress(100, "Lockdown info retrieved");
+                post_log("=== Lockdown Info [" + std::to_string(dev_id) + "] ===");
+                post_log("  Name: " + info.device_name + "  |  Model: " + info.product_type + " (" + info.hardware_model + ")");
+                post_log("  iOS: " + info.product_version + " (" + info.build_version + ")  |  Arch: " + info.cpu_architecture +
+                         "  |  USBMux v" + std::to_string(sess->protocol_version()));
+                post_log("  Serial: " + info.serial_number + "  |  UDID: " + info.udid);
+            });
+            return 0;
+        }
+        case IDC_BTN_COPY_ID: {
+            const auto* dev = get_selected_device();
+            if (!dev) { append_log("Select a device first."); return 0; }
+            std::string val = !dev->meta.udid.empty() ? dev->meta.udid : dev->serial;
+            if (OpenClipboard(hwnd)) {
+                EmptyClipboard();
+                HGLOBAL hg = GlobalAlloc(GMEM_MOVEABLE, val.size() + 1);
+                if (hg) {
+                    void* p = GlobalLock(hg);
+                    std::memcpy(p, val.c_str(), val.size() + 1);
+                    GlobalUnlock(hg);
+                    SetClipboardData(CF_TEXT, hg);
+                }
+                CloseClipboard();
+                append_log("Copied to clipboard: " + val);
+            }
+            return 0;
+        }
+        case IDC_BTN_PAIR:
+        case IDC_BTN_UNPAIR: {
+            const auto* dev = get_selected_device();
+            if (!dev || dev->mode != IDEVICE_MODE_NORMAL) { append_log("Select a Normal-mode device for Pair/Unpair."); return 0; }
+            auto ctx = g_app.ctx;
+            uint32_t dev_id = dev->device_id;
+            bool do_pair = (id == IDC_BTN_PAIR);
+            run_async_task(do_pair ? "Pair Device" : "Unpair Device", [ctx, dev_id, do_pair]() {
                 idevice_status_t st = IDEVICE_OK;
                 auto sess = ctx->open_mux(dev_id, &st);
                 if (!sess) { post_log(std::string("open_mux failed: ") + idevice_status_str(st)); post_progress(0, "Ready"); return; }
                 auto ld = idevice::LockdownClient::connect(sess, 5000, &st);
                 if (!ld) { post_log(std::string("lockdownd connect failed: ") + idevice_status_str(st)); post_progress(0, "Ready"); return; }
+                idevice::PairRecord rec;
+                st = do_pair ? ld->pair(rec) : ld->unpair(rec);
+                post_progress(100, do_pair ? "Pair finished" : "Unpair finished");
+                post_log(std::string(do_pair ? "Lockdown Pair -> " : "Lockdown Unpair -> ") + idevice_status_str(st));
+            });
+            return 0;
+        }
+        case IDC_BTN_ENTER_REC: {
+            const auto* dev = get_selected_device();
+            if (!dev || dev->mode != IDEVICE_MODE_NORMAL) { append_log("Select a Normal-mode device."); return 0; }
+            auto ctx = g_app.ctx;
+            uint32_t dev_id = dev->device_id;
+            run_async_task("Enter Recovery", [ctx, dev_id]() {
+                idevice_status_t st = IDEVICE_OK;
+                auto sess = ctx->open_mux(dev_id, &st);
+                if (!sess) { post_log(std::string("open_mux failed: ") + idevice_status_str(st)); return; }
+                auto ld = idevice::LockdownClient::connect(sess, 5000, &st);
+                if (!ld) { post_log(std::string("lockdownd connect failed: ") + idevice_status_str(st)); return; }
                 st = ld->enter_recovery();
                 post_progress(100, "EnterRecovery sent");
                 post_log(std::string("EnterRecovery -> ") + idevice_status_str(st));
@@ -773,42 +1101,292 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case IDC_BTN_EXIT_REC: {
             const auto* dev = get_selected_device();
-            if (!dev || dev->mode != IDEVICE_MODE_RECOVERY) {
-                append_log("Select a Recovery-mode device for Exit Recovery.");
-                return 0;
-            }
+            if (!dev || dev->mode != IDEVICE_MODE_RECOVERY) { append_log("Select a Recovery-mode device."); return 0; }
             auto ctx = g_app.ctx;
             uint32_t dev_id = dev->device_id;
             run_async_task("Exit Recovery", [ctx, dev_id]() {
-                post_progress(40, "Sending auto-boot & reboot...");
                 idevice_status_t st = IDEVICE_OK;
                 auto rec = ctx->open_recovery(dev_id, &st);
-                if (!rec) { post_log(std::string("open_recovery failed: ") + idevice_status_str(st)); post_progress(0, "Ready"); return; }
+                if (!rec) { post_log(std::string("open_recovery failed: ") + idevice_status_str(st)); return; }
                 st = rec->exit_recovery();
-                post_progress(100, "Exit Recovery complete");
-                post_log(std::string("Exit Recovery (setenv auto-boot true; saveenv; reboot) -> ") + idevice_status_str(st));
+                post_progress(100, "Exit Recovery sent");
+                post_log(std::string("Exit Recovery -> ") + idevice_status_str(st));
             });
             return 0;
         }
+        case IDC_BTN_QUICK_BAT:
+        case IDC_BTN_DIAG_BATTERY:
+            query_battery_diagnostics();
+            return 0;
+        case IDC_BTN_SHELL_REG:
+            run_cli_sibling("shell-register");
+            return 0;
+        case IDC_BTN_SHELL_UNREG:
+            run_cli_sibling("shell-unregister");
+            return 0;
+        case IDC_CHK_SHELL_MOCK:
+            toggle_shell_mock_registry(IsDlgButtonChecked(hwnd, IDC_CHK_SHELL_MOCK) == BST_CHECKED);
+            return 0;
+
+        /* Tab 1 */
         case IDC_BTN_DAEMON_TOGGLE:
         case IDM_TRAY_DAEMON:
             toggle_daemon();
             return 0;
-        case IDC_BTN_PROXY_TOGGLE:
-            toggle_proxy();
+        case IDC_BTN_BROWSE_PCAP: {
+            std::string p = browse_file_dialog(true, "Wireshark PCAP (*.pcap)\0*.pcap\0All Files (*.*)\0*.*\0", "ciderbus_capture.pcap");
+            if (!p.empty()) SetDlgItemTextA(hwnd, IDC_EDIT_PCAP_PATH, p.c_str());
             return 0;
-        case IDC_BTN_BROWSE_PCAP:
-            browse_file_dialog(IDC_EDIT_PCAP_PATH, true, "Wireshark PCAP (*.pcap)\0*.pcap\0All Files (*.*)\0*.*\0");
-            return 0;
-        case IDC_BTN_BROWSE_IMG:
-            browse_file_dialog(IDC_EDIT_IMG_PATH, false, "Firmware Images (*.img4;*.img3;*.dfu;*.bin)\0*.img4;*.img3;*.dfu;*.bin\0All Files (*.*)\0*.*\0");
-            return 0;
+        }
         case IDC_BTN_SVC_INSTALL:
             run_cli_sibling("install-service");
             return 0;
         case IDC_BTN_SVC_UNINSTALL:
             run_cli_sibling("uninstall-service");
             return 0;
+        case IDC_BTN_PROXY_ADD:
+            add_proxy_rule();
+            return 0;
+        case IDC_BTN_PROXY_STOP_ONE:
+            stop_selected_proxy();
+            return 0;
+        case IDC_BTN_PROXY_STOP_ALL:
+            stop_all_proxies();
+            append_log("Stopped all active USB Port Proxy tunnels.");
+            return 0;
+
+        /* Tab 2: AFC */
+        case IDC_BTN_AFC_REFRESH:
+            afc_refresh_path(get_ctrl_text(IDC_EDIT_AFC_PATH));
+            return 0;
+        case IDC_BTN_AFC_UP: {
+            std::string cur = get_ctrl_text(IDC_EDIT_AFC_PATH);
+            while (cur.size() > 1 && cur.back() == '/') cur.pop_back();
+            size_t slash = cur.find_last_of('/');
+            std::string parent = (slash == std::string::npos || slash == 0) ? "/" : cur.substr(0, slash);
+            afc_refresh_path(parent);
+            return 0;
+        }
+        case IDC_BTN_AFC_MKDIR: {
+            const auto* dev = get_selected_device();
+            if (!dev || dev->mode != IDEVICE_MODE_NORMAL) { append_log("Select a Normal-mode device."); return 0; }
+            std::string cur = get_ctrl_text(IDC_EDIT_AFC_PATH);
+            std::string sub = get_ctrl_text(IDC_EDIT_AFC_NEWDIR);
+            if (sub.empty()) return 0;
+            std::string target = (cur.empty() || cur == "/") ? ("/" + sub) : (cur + "/" + sub);
+            auto ctx = g_app.ctx;
+            uint32_t dev_id = dev->device_id;
+            run_async_task("AFC Mkdir", [ctx, dev_id, target]() {
+                auto sess = ctx->open_mux(dev_id);
+                auto afc = sess ? idevice::AfcClient::connect(sess) : nullptr;
+                idevice_status_t st = afc ? afc->make_directory(target) : IDEVICE_ERR_IO;
+                post_progress(100, "Mkdir complete");
+                post_log("AFC mkdir(" + target + ") -> " + idevice_status_str(st));
+            });
+            return 0;
+        }
+        case IDC_BTN_AFC_PULL: {
+            const auto* dev = get_selected_device();
+            HWND hList = GetDlgItem(hwnd, IDC_LIST_AFC);
+            int sel = static_cast<int>(SendMessageA(hList, LB_GETCURSEL, 0, 0));
+            if (!dev || sel < 0 || static_cast<size_t>(sel) >= g_app.afc_items.size() ||
+                g_app.afc_items[static_cast<size_t>(sel)].is_dir) {
+                append_log("Select an AFC file to download.");
+                return 0;
+            }
+            const auto item = g_app.afc_items[static_cast<size_t>(sel)];
+            std::string dst = browse_file_dialog(true, "All Files (*.*)\0*.*\0", item.name);
+            if (dst.empty()) return 0;
+            auto ctx = g_app.ctx;
+            uint32_t dev_id = dev->device_id;
+            run_async_task("AFC Pull " + item.name, [ctx, dev_id, item, dst]() {
+                auto sess = ctx->open_mux(dev_id);
+                auto afc = sess ? idevice::AfcClient::connect(sess) : nullptr;
+                if (!afc) { post_log("AFC connect failed."); post_progress(0, "Ready"); return; }
+                std::vector<uint8_t> data;
+                idevice_status_t st = afc->read_file(item.full_path, data, [](size_t got, size_t tot) {
+                    int pct = (tot > 0) ? static_cast<int>((got * 100) / tot) : 100;
+                    post_progress(pct, "AFC Download: " + std::to_string(pct) + "%");
+                });
+                if (st == IDEVICE_OK && write_file_bytes(dst, data)) {
+                    post_progress(100, "Download complete");
+                    post_log("AFC downloaded " + std::to_string(data.size()) + " B -> " + dst);
+                } else {
+                    post_progress(0, "Download failed");
+                    post_log("AFC download failed: " + std::string(idevice_status_str(st)));
+                }
+            });
+            return 0;
+        }
+        case IDC_BTN_AFC_PUSH: {
+            const auto* dev = get_selected_device();
+            if (!dev || dev->mode != IDEVICE_MODE_NORMAL) { append_log("Select a Normal-mode device."); return 0; }
+            std::string src = browse_file_dialog(false, "All Files (*.*)\0*.*\0");
+            if (src.empty()) return 0;
+            size_t sl = src.find_last_of("\\/");
+            std::string fname = (sl != std::string::npos) ? src.substr(sl + 1) : src;
+            std::string cur = get_ctrl_text(IDC_EDIT_AFC_PATH);
+            std::string dst = (cur.empty() || cur == "/") ? ("/" + fname) : (cur + "/" + fname);
+            auto ctx = g_app.ctx;
+            uint32_t dev_id = dev->device_id;
+            run_async_task("AFC Push " + fname, [ctx, dev_id, src, dst]() {
+                std::vector<uint8_t> data;
+                if (!read_file_bytes(src, data)) { post_log("Failed to read local file: " + src); return; }
+                auto sess = ctx->open_mux(dev_id);
+                auto afc = sess ? idevice::AfcClient::connect(sess) : nullptr;
+                if (!afc) { post_log("AFC connect failed."); return; }
+                idevice_status_t st = afc->write_file(dst, data, [](size_t sent, size_t tot) {
+                    int pct = (tot > 0) ? static_cast<int>((sent * 100) / tot) : 100;
+                    post_progress(pct, "AFC Upload: " + std::to_string(pct) + "%");
+                });
+                post_progress(st == IDEVICE_OK ? 100 : 0, st == IDEVICE_OK ? "Upload complete" : "Upload failed");
+                post_log("AFC uploaded " + std::to_string(data.size()) + " B -> " + dst + " (" + idevice_status_str(st) + ")");
+            });
+            return 0;
+        }
+        case IDC_BTN_AFC_DELETE: {
+            const auto* dev = get_selected_device();
+            HWND hList = GetDlgItem(hwnd, IDC_LIST_AFC);
+            int sel = static_cast<int>(SendMessageA(hList, LB_GETCURSEL, 0, 0));
+            if (!dev || sel < 0 || static_cast<size_t>(sel) >= g_app.afc_items.size()) {
+                append_log("Select an AFC entry to delete.");
+                return 0;
+            }
+            std::string target = g_app.afc_items[static_cast<size_t>(sel)].full_path;
+            auto ctx = g_app.ctx;
+            uint32_t dev_id = dev->device_id;
+            run_async_task("AFC Delete", [ctx, dev_id, target]() {
+                auto sess = ctx->open_mux(dev_id);
+                auto afc = sess ? idevice::AfcClient::connect(sess) : nullptr;
+                idevice_status_t st = afc ? afc->remove_path(target) : IDEVICE_ERR_IO;
+                post_progress(100, "Delete complete");
+                post_log("AFC remove(" + target + ") -> " + idevice_status_str(st));
+            });
+            return 0;
+        }
+        case IDC_BTN_AFC_DEVINFO: {
+            const auto* dev = get_selected_device();
+            if (!dev || dev->mode != IDEVICE_MODE_NORMAL) { append_log("Select a Normal-mode device."); return 0; }
+            auto ctx = g_app.ctx;
+            uint32_t dev_id = dev->device_id;
+            run_async_task("AFC Storage Info", [ctx, dev_id]() {
+                auto sess = ctx->open_mux(dev_id);
+                auto afc = sess ? idevice::AfcClient::connect(sess) : nullptr;
+                std::map<std::string, std::string> info;
+                idevice_status_t st = afc ? afc->get_device_info(info) : IDEVICE_ERR_IO;
+                post_progress(100, "Storage info queried");
+                if (st == IDEVICE_OK) {
+                    std::ostringstream os;
+                    os << "AFC Storage:";
+                    for (const auto& [k, v] : info) os << "  " << k << "=" << v;
+                    post_log(os.str());
+                } else {
+                    post_log("AFC get_device_info failed.");
+                }
+            });
+            return 0;
+        }
+
+        /* Tab 3: Syslog, Diagnostics & Apps */
+        case IDC_BTN_SYSLOG_START: {
+            const auto* dev = get_selected_device();
+            if (!dev || dev->mode != IDEVICE_MODE_NORMAL) { append_log("Select a Normal-mode device for Syslog."); return 0; }
+            stop_syslog_stream();
+            auto ctx = g_app.ctx;
+            uint32_t dev_id = dev->device_id;
+            std::string filter = get_ctrl_text(IDC_EDIT_SYSLOG_FILTER);
+            g_app.syslog_stop.store(false);
+            append_log("Starting live iOS Syslog stream" + (filter.empty() ? "" : (" (filter=\"" + filter + "\")")) + "...");
+            g_app.syslog_thread = std::thread([ctx, dev_id, filter]() {
+                idevice_status_t st = IDEVICE_OK;
+                auto sess = ctx->open_mux(dev_id, &st);
+                auto sl = sess ? idevice::SyslogRelayClient::connect(sess, 5000, &st) : nullptr;
+                if (!sl) {
+                    post_log(std::string("syslog_relay connect failed: ") + idevice_status_str(st));
+                    return;
+                }
+                (void)sl->stream([](const std::string& line) {
+                    post_log("[SYSLOG] " + line);
+                }, g_app.syslog_stop, filter, 0, 200);
+                post_log("Syslog stream stopped.");
+            });
+            return 0;
+        }
+        case IDC_BTN_SYSLOG_STOP:
+            stop_syslog_stream();
+            return 0;
+        case IDC_BTN_DIAG_RESTART:
+        case IDC_BTN_DIAG_SLEEP:
+        case IDC_BTN_DIAG_SHUTDOWN: {
+            const auto* dev = get_selected_device();
+            if (!dev || dev->mode != IDEVICE_MODE_NORMAL) { append_log("Select a Normal-mode device."); return 0; }
+            auto ctx = g_app.ctx;
+            uint32_t dev_id = dev->device_id;
+            std::string act = (id == IDC_BTN_DIAG_RESTART) ? "Restart" : ((id == IDC_BTN_DIAG_SLEEP) ? "Sleep" : "Shutdown");
+            run_async_task("Diagnostics " + act, [ctx, dev_id, id, act]() {
+                auto sess = ctx->open_mux(dev_id);
+                auto diag = sess ? idevice::DiagnosticsClient::connect(sess) : nullptr;
+                idevice_status_t st = IDEVICE_ERR_IO;
+                if (diag) {
+                    if (id == IDC_BTN_DIAG_RESTART)       st = diag->restart();
+                    else if (id == IDC_BTN_DIAG_SLEEP)    st = diag->sleep();
+                    else                                  st = diag->shutdown();
+                }
+                post_progress(100, act + " sent");
+                post_log("Diagnostics " + act + " -> " + idevice_status_str(st));
+            });
+            return 0;
+        }
+        case IDC_BTN_APPS_LIST:
+        case IDC_BTN_APPS_JSON:
+        case IDC_BTN_APPS_CSV: {
+            const auto* dev = get_selected_device();
+            if (!dev || dev->mode != IDEVICE_MODE_NORMAL) { append_log("Select a Normal-mode device."); return 0; }
+            HWND hCmb = GetDlgItem(hwnd, IDC_CMB_APP_TYPE);
+            int csel = static_cast<int>(SendMessageA(hCmb, CB_GETCURSEL, 0, 0));
+            std::string app_type = (csel == 1) ? "User" : ((csel == 2) ? "System" : "Any");
+            std::string export_path;
+            if (id == IDC_BTN_APPS_JSON) {
+                export_path = browse_file_dialog(true, "JSON Files (*.json)\0*.json\0", "installed_apps.json");
+                if (export_path.empty()) return 0;
+            } else if (id == IDC_BTN_APPS_CSV) {
+                export_path = browse_file_dialog(true, "CSV Files (*.csv)\0*.csv\0", "installed_apps.csv");
+                if (export_path.empty()) return 0;
+            }
+            auto ctx = g_app.ctx;
+            uint32_t dev_id = dev->device_id;
+            run_async_task("Installed Apps", [ctx, dev_id, app_type, id, export_path]() {
+                auto sess = ctx->open_mux(dev_id);
+                auto ip = sess ? idevice::InstallProxyClient::connect(sess) : nullptr;
+                if (!ip) { post_log("installation_proxy connect failed."); return; }
+                std::vector<idevice::InstalledAppInfo> apps;
+                idevice_status_t st = ip->browse_apps(app_type, apps);
+                if (st != IDEVICE_OK) { post_log(std::string("browse_apps failed: ") + idevice_status_str(st)); return; }
+                post_progress(100, "Apps retrieved (" + std::to_string(apps.size()) + ")");
+                if (id == IDC_BTN_APPS_LIST) {
+                    post_log("=== Installed Apps (" + app_type + ": " + std::to_string(apps.size()) + ") ===");
+                    for (const auto& a : apps) {
+                        post_log("  [" + a.app_type + "] " + a.bundle_id + "  (" + a.display_name + " v" + a.short_version + ")");
+                    }
+                } else {
+                    std::string body = (id == IDC_BTN_APPS_JSON)
+                        ? idevice::InstallProxyClient::to_json(apps)
+                        : idevice::InstallProxyClient::to_csv(apps);
+                    std::vector<uint8_t> bytes(body.begin(), body.end());
+                    if (write_file_bytes(export_path, bytes)) {
+                        post_log("Exported " + std::to_string(apps.size()) + " apps -> " + export_path);
+                    }
+                }
+            });
+            return 0;
+        }
+
+        /* Tab 4: Recovery & DFU */
+        case IDC_BTN_BROWSE_IMG: {
+            std::string p = browse_file_dialog(false, "Firmware Images (*.img4;*.img3;*.dfu;*.bin)\0*.img4;*.img3;*.dfu;*.bin\0All Files (*.*)\0*.*\0");
+            if (!p.empty()) SetDlgItemTextA(hwnd, IDC_EDIT_IMG_PATH, p.c_str());
+            return 0;
+        }
         case IDC_BTN_REC_SEND: {
             const auto* dev = get_selected_device();
             if (!dev || dev->mode != IDEVICE_MODE_RECOVERY) { append_log("Select a Recovery-mode device."); return 0; }
@@ -818,7 +1396,7 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             run_async_task("iBoot Command", [ctx, dev_id, cmd]() {
                 idevice_status_t st = IDEVICE_OK;
                 auto rec = ctx->open_recovery(dev_id, &st);
-                if (!rec) { post_log(std::string("open_recovery failed: ") + idevice_status_str(st)); post_progress(0, "Ready"); return; }
+                if (!rec) { post_log(std::string("open_recovery failed: ") + idevice_status_str(st)); return; }
                 st = rec->send_command(cmd);
                 post_progress(100, "iBoot command sent");
                 post_log("iBoot send_command(\"" + cmd + "\") -> " + idevice_status_str(st));
@@ -834,10 +1412,10 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             run_async_task("iBoot GetEnv", [ctx, dev_id, var]() {
                 idevice_status_t st = IDEVICE_OK;
                 auto rec = ctx->open_recovery(dev_id, &st);
-                if (!rec) { post_log(std::string("open_recovery failed: ") + idevice_status_str(st)); post_progress(0, "Ready"); return; }
+                if (!rec) { post_log(std::string("open_recovery failed: ") + idevice_status_str(st)); return; }
                 std::string val;
                 st = rec->getenv(var, val);
-                post_progress(100, "iBoot GetEnv complete");
+                post_progress(100, "GetEnv complete");
                 post_log(st == IDEVICE_OK ? ("iBoot getenv(" + var + ") = " + val)
                                           : (std::string("getenv failed: ") + idevice_status_str(st)));
             });
@@ -851,42 +1429,33 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             std::string path = get_ctrl_text(IDC_EDIT_IMG_PATH);
             run_async_task("Recovery Upload", [ctx, dev_id, path]() {
                 std::vector<uint8_t> data;
-                if (!read_file_bytes(path, data)) {
-                    post_log("Failed to read image file: " + path);
-                    post_progress(0, "Ready");
-                    return;
-                }
+                if (!read_file_bytes(path, data)) { post_log("Failed to read image file: " + path); return; }
                 idevice_status_t st = IDEVICE_OK;
                 auto rec = ctx->open_recovery(dev_id, &st);
-                if (!rec) { post_log(std::string("open_recovery failed: ") + idevice_status_str(st)); post_progress(0, "Ready"); return; }
+                if (!rec) { post_log(std::string("open_recovery failed: ") + idevice_status_str(st)); return; }
                 st = rec->send_buffer(data, [](size_t sent, size_t total) {
                     int pct = (total > 0) ? static_cast<int>((sent * 100) / total) : 100;
-                    post_progress(pct, "Recovery upload: " + std::to_string(pct) + "% (" +
-                                       std::to_string(sent) + "/" + std::to_string(total) + " B)");
+                    post_progress(pct, "Recovery upload: " + std::to_string(pct) + "%");
                 });
-                post_progress(st == IDEVICE_OK ? 100 : 0, st == IDEVICE_OK ? "Recovery upload complete" : "Recovery upload failed");
-                post_log("Recovery upload (" + std::to_string(data.size()) + " bytes) -> " + idevice_status_str(st));
+                post_progress(st == IDEVICE_OK ? 100 : 0, st == IDEVICE_OK ? "Recovery upload complete" : "Upload failed");
+                post_log("Recovery upload (" + std::to_string(data.size()) + " B) -> " + idevice_status_str(st));
             });
             return 0;
         }
         case IDC_BTN_DFU_STATUS: {
             const auto* dev = get_selected_device();
-            if (!dev || (dev->mode != IDEVICE_MODE_DFU && dev->mode != IDEVICE_MODE_WTF)) {
-                append_log("Select a DFU-mode device.");
-                return 0;
-            }
+            if (!dev || (dev->mode != IDEVICE_MODE_DFU && dev->mode != IDEVICE_MODE_WTF)) { append_log("Select a DFU-mode device."); return 0; }
             auto ctx = g_app.ctx;
             uint32_t dev_id = dev->device_id;
             run_async_task("DFU Status", [ctx, dev_id]() {
                 idevice_status_t st = IDEVICE_OK;
                 auto dfu = ctx->open_dfu(dev_id, &st);
-                if (!dfu) { post_log(std::string("open_dfu failed: ") + idevice_status_str(st)); post_progress(0, "Ready"); return; }
+                if (!dfu) { post_log(std::string("open_dfu failed: ") + idevice_status_str(st)); return; }
                 idevice::DfuStatus ds{};
                 st = dfu->get_status(ds);
                 post_progress(100, "DFU status queried");
                 if (st == IDEVICE_OK) {
-                    post_log("DFU status=" + std::to_string(ds.status) +
-                             " state=" + std::to_string(ds.state) +
+                    post_log("DFU status=" + std::to_string(ds.status) + " state=" + std::to_string(ds.state) +
                              " poll_timeout=" + std::to_string(ds.poll_timeout_ms) + "ms");
                 } else {
                     post_log(std::string("DFU GETSTATUS failed: ") + idevice_status_str(st));
@@ -896,45 +1465,34 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         }
         case IDC_BTN_DFU_SEND: {
             const auto* dev = get_selected_device();
-            if (!dev || (dev->mode != IDEVICE_MODE_DFU && dev->mode != IDEVICE_MODE_WTF)) {
-                append_log("Select a DFU-mode device.");
-                return 0;
-            }
+            if (!dev || (dev->mode != IDEVICE_MODE_DFU && dev->mode != IDEVICE_MODE_WTF)) { append_log("Select a DFU-mode device."); return 0; }
             auto ctx = g_app.ctx;
             uint32_t dev_id = dev->device_id;
             std::string path = get_ctrl_text(IDC_EDIT_IMG_PATH);
             run_async_task("DFU Upload", [ctx, dev_id, path]() {
                 std::vector<uint8_t> data;
-                if (!read_file_bytes(path, data)) {
-                    post_log("Failed to read image file: " + path);
-                    post_progress(0, "Ready");
-                    return;
-                }
+                if (!read_file_bytes(path, data)) { post_log("Failed to read image file: " + path); return; }
                 idevice_status_t st = IDEVICE_OK;
                 auto dfu = ctx->open_dfu(dev_id, &st);
-                if (!dfu) { post_log(std::string("open_dfu failed: ") + idevice_status_str(st)); post_progress(0, "Ready"); return; }
+                if (!dfu) { post_log(std::string("open_dfu failed: ") + idevice_status_str(st)); return; }
                 st = dfu->send_image(data, [](size_t sent, size_t total) {
                     int pct = (total > 0) ? static_cast<int>((sent * 100) / total) : 100;
-                    post_progress(pct, "DFU upload: " + std::to_string(pct) + "% (" +
-                                       std::to_string(sent) + "/" + std::to_string(total) + " B)");
+                    post_progress(pct, "DFU upload: " + std::to_string(pct) + "%");
                 });
-                post_progress(st == IDEVICE_OK ? 100 : 0, st == IDEVICE_OK ? "DFU upload complete" : "DFU upload failed");
-                post_log("DFU send_image (" + std::to_string(data.size()) + " bytes) -> " + idevice_status_str(st));
+                post_progress(st == IDEVICE_OK ? 100 : 0, st == IDEVICE_OK ? "DFU upload complete" : "Upload failed");
+                post_log("DFU send_image (" + std::to_string(data.size()) + " B) -> " + idevice_status_str(st));
             });
             return 0;
         }
         case IDC_BTN_DFU_ABORT: {
             const auto* dev = get_selected_device();
-            if (!dev || (dev->mode != IDEVICE_MODE_DFU && dev->mode != IDEVICE_MODE_WTF)) {
-                append_log("Select a DFU-mode device.");
-                return 0;
-            }
+            if (!dev || (dev->mode != IDEVICE_MODE_DFU && dev->mode != IDEVICE_MODE_WTF)) { append_log("Select a DFU-mode device."); return 0; }
             auto ctx = g_app.ctx;
             uint32_t dev_id = dev->device_id;
             run_async_task("DFU Abort", [ctx, dev_id]() {
                 idevice_status_t st = IDEVICE_OK;
                 auto dfu = ctx->open_dfu(dev_id, &st);
-                if (!dfu) { post_log(std::string("open_dfu failed: ") + idevice_status_str(st)); post_progress(0, "Ready"); return; }
+                if (!dfu) { post_log(std::string("open_dfu failed: ") + idevice_status_str(st)); return; }
                 st = dfu->abort();
                 post_progress(100, "DFU abort sent");
                 post_log(std::string("DFU ABORT -> ") + idevice_status_str(st));
@@ -948,17 +1506,16 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             break;
         }
         break;
+    }
 
     case WM_DESTROY:
         g_app.shutting_down.store(true);
+        stop_syslog_stream();
         if (g_app.worker_thread.joinable()) g_app.worker_thread.join();
         if (g_app.hotplug) g_app.hotplug->stop();
-        if (g_app.proxy) g_app.proxy->stop();
-        if (g_app.proxy_session) g_app.proxy_session->shutdown();
+        stop_all_proxies();
         if (g_app.daemon) g_app.daemon->stop();
-        if (g_app.tray_added) {
-            Shell_NotifyIconA(NIM_DELETE, &g_app.nid);
-        }
+        if (g_app.tray_added) Shell_NotifyIconA(NIM_DELETE, &g_app.nid);
         if (g_app.ui_font) DeleteObject(g_app.ui_font);
         if (g_app.mono_font) DeleteObject(g_app.mono_font);
         if (g_app.icon_big) DestroyIcon(g_app.icon_big);
@@ -973,11 +1530,15 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 } // namespace
 
 int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR lpCmdLine, int nCmdShow) {
-    if (lpCmdLine && std::strstr(lpCmdLine, "--mock") != nullptr) {
-        g_app.use_mock = true;
+    if (lpCmdLine) {
+        if (std::strstr(lpCmdLine, "--mock") != nullptr) g_app.use_mock = true;
+        if (const char* t = std::strstr(lpCmdLine, "--tab ")) {
+            int idx = std::atoi(t + 6);
+            if (idx >= 0 && idx < 5) g_app.initial_tab = idx;
+        }
     }
 
-    INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_STANDARD_CLASSES | ICC_PROGRESS_CLASS};
+    INITCOMMONCONTROLSEX icc{sizeof(icc), ICC_STANDARD_CLASSES | ICC_TAB_CLASSES | ICC_PROGRESS_CLASS};
     InitCommonControlsEx(&icc);
 
     g_app.icon_big = static_cast<HICON>(LoadImageA(
@@ -998,9 +1559,9 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR lpCmdLine, int nCmdShow) {
 
     HWND hwnd = CreateWindowExA(
         0, "CiderBusMainWnd",
-        "CiderBus v1.1.1 - Apple Mobile Device Driver & USBMux Control Center",
+        "CiderBus v1.2.0 - Apple Mobile Device Driver & USBMux Control Center",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-        CW_USEDEFAULT, CW_USEDEFAULT, 822, 656,
+        CW_USEDEFAULT, CW_USEDEFAULT, 842, 686,
         nullptr, nullptr, hInst, nullptr);
 
     if (!hwnd) return 1;

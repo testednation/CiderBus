@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ciderbus VERSION 1.1.1 LANGUAGES C CXX)
+project(ciderbus VERSION 1.2.0 LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -64,6 +64,10 @@ set(IDEVICE_CORE_SOURCES
     src/protocol/usbmux_usb.cpp
     src/protocol/pcap_writer.cpp
     src/protocol/lockdown.cpp
+    src/protocol/afc.cpp
+    src/protocol/syslog_relay.cpp
+    src/protocol/diagnostics.cpp
+    src/protocol/install_proxy.cpp
     src/protocol/recovery.cpp
     src/protocol/dfu.cpp
     src/daemon/hotplug.cpp
@@ -159,7 +163,7 @@ if(MINGW)
     target_link_options(idevice-usbmuxd PRIVATE ${IDEVICE_WINXP_EXE_FLAGS})
 endif()
 
-# Native Windows XP SP3 - Windows 11 Win32 GUI & System Tray Application
+# Native Windows XP SP3 - Windows 11 Win32 Tabbed GUI & Explorer Shell Namespace Extension
 if(WIN32)
     if(MINGW)
         add_executable(CiderBusGUI WIN32 src/gui/ciderbus_gui.cpp resources/ciderbus_gui.rc $<TARGET_OBJECTS:idevice_winxp_compat>)
@@ -174,6 +178,32 @@ if(WIN32)
     )
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(CiderBusGUI PRIVATE -Wall -Wextra)
+    endif()
+
+    if(MINGW)
+        add_library(CiderBusShell SHARED
+            src/shell/ciderbus_shell.cpp
+            src/shell/ciderbus_shell.def
+            resources/ciderbus_shell.rc
+            $<TARGET_OBJECTS:idevice_winxp_compat>)
+        target_link_options(CiderBusShell PRIVATE ${IDEVICE_WINXP_DLL_FLAGS} -Wl,--kill-at -Wl,--enable-stdcall-fixup)
+    else()
+        add_library(CiderBusShell SHARED
+            src/shell/ciderbus_shell.cpp
+            src/shell/ciderbus_shell.def
+            resources/ciderbus_shell.rc)
+    endif()
+    set_target_properties(CiderBusShell PROPERTIES
+        OUTPUT_NAME "CiderBusShell"
+        PREFIX ""
+    )
+    target_include_directories(CiderBusShell PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_definitions(CiderBusShell PRIVATE _WIN32_WINNT=0x0501 WINVER=0x0501)
+    target_link_libraries(CiderBusShell PRIVATE
+        idevice_driver ole32 uuid shell32 comdlg32 user32 advapi32 setupapi ws2_32
+    )
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(CiderBusShell PRIVATE -Wall -Wextra)
     endif()
 endif()
 
@@ -206,6 +236,12 @@ if(IDEVICE_BUILD_TESTS)
     idevice_add_test(test_daemon_and_c_api   tests/test_daemon_and_c_api.cpp)
     idevice_add_test(test_v11_features       tests/test_v11_features.cpp)
     idevice_add_test(test_v11_fixes          tests/test_v11_fixes.cpp)
+    idevice_add_test(test_v12_features       tests/test_v12_features.cpp)
+
+    if(WIN32)
+        idevice_add_test(test_shell_namespace tests/test_shell_namespace.cpp)
+        target_link_libraries(test_shell_namespace PRIVATE ole32 uuid shell32)
+    endif()
 
     # Pure C11 ABI & header compatibility test
     if(MINGW)

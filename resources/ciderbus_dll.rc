@@ -1,8 +1,8 @@
 #include <winver.h>
 
 VS_VERSION_INFO VERSIONINFO
- FILEVERSION 1,1,1,0
- PRODUCTVERSION 1,1,1,0
+ FILEVERSION 1,2,0,0
+ PRODUCTVERSION 1,2,0,0
  FILEFLAGSMASK 0x3fL
  FILEFLAGS 0x0L
  FILEOS VOS_NT_WINDOWS32
@@ -15,12 +15,12 @@ BEGIN
         BEGIN
             VALUE "CompanyName",      "CiderBus Project"
             VALUE "FileDescription",  "CiderBus Apple Mobile Device Driver Shared Library (C ABI)"
-            VALUE "FileVersion",      "1.1.1.0"
+            VALUE "FileVersion",      "1.2.0.0"
             VALUE "InternalName",     "idevice_driver"
             VALUE "LegalCopyright",   "MIT License - CiderBus Project"
             VALUE "OriginalFilename", "idevice_driver.dll"
             VALUE "ProductName",      "CiderBus Apple Mobile Device Driver"
-            VALUE "ProductVersion",   "1.1.1"
+            VALUE "ProductVersion",   "1.2.0"
         END
     END
     BLOCK "VarFileInfo"

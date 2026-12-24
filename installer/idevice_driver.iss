@@ -7,7 +7,7 @@
 ;
 
 #define MyAppName      "CiderBus"
-#define MyAppVersion   "1.1.1"
+#define MyAppVersion   "1.2.0"
 #define MyAppPublisher "CiderBus Project"
 #define MyAppExeName   "idevice-usbmuxd.exe"
 #define MyGuiExeName   "CiderBusGUI.exe"
@@ -44,12 +44,12 @@ UninstallDisplayIcon={app}\bin\{#MyGuiExeName}
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Types]
-Name: "full";    Description: "Full installation (CiderBus GUI + CLI + Kernel Driver + SDK & Bindings)"
-Name: "compact"; Description: "CiderBus GUI, CLI & Kernel Driver only"
+Name: "full";    Description: "Full installation (CiderBus GUI + Explorer Shell + CLI + Kernel Driver + SDK)"
+Name: "compact"; Description: "CiderBus GUI, Explorer Shell, CLI & Kernel Driver only"
 Name: "custom";  Description: "Custom installation"; Flags: iscustom
 
 [Components]
-Name: "core";    Description: "CiderBus GUI, System Tray, USBMux Service, CLI & Native DLL (auto-detects x86/x64)"; Types: full compact custom; Flags: fixed
+Name: "core";    Description: "CiderBus GUI, Explorer Shell Extension, USBMux Service, CLI & DLL (auto-detects x86/x64)"; Types: full compact custom; Flags: fixed
 Name: "driver";  Description: "CiderBus Kernel-Mode USB Driver (usbaapl_oss.sys + INF, x86/x64)"; Types: full compact custom
 Name: "sdk";     Description: "C11 / C++20 SDK & Language Bindings (Python, Rust, C#, Go)"; Types: full
 Name: "sdk\x86"; Description: "32-bit (x86) Libraries & DLL"; Types: full
@@ -58,17 +58,20 @@ Name: "sdk\x64"; Description: "64-bit (x64) Libraries & DLL"; Types: full; Check
 [Tasks]
 Name: "desktopicon";    Description: "Create a Desktop shortcut for CiderBus Control Center"; GroupDescription: "Shortcuts:"
 Name: "addpath";        Description: "Add {app}\bin to the system PATH environment variable"; GroupDescription: "System Integration:"
+Name: "registershell";  Description: "Embed 'CiderBus Apple Devices' inside Windows Explorer (This PC)"; GroupDescription: "System Integration:"
 Name: "installservice"; Description: "Register & start AppleMobileDeviceOSS Windows Service (port 27015)"; GroupDescription: "System Integration:"; Flags: unchecked
 Name: "installdriver";  Description: "Stage/Install usbaapl_oss.sys USB driver via pnputil (requires test-signing or WHQL)"; GroupDescription: "Driver Installation:"; Components: driver; Flags: unchecked
 
 [Files]
 ; --- Native x64 Runtime (installed on 64-bit Windows) ---
 Source: "{#StageDir}\win-x64\bin\CiderBusGUI.exe";     DestDir: "{app}\bin"; Components: core; Flags: ignoreversion; Check: Is64BitInstallMode
+Source: "{#StageDir}\win-x64\bin\CiderBusShell.dll";   DestDir: "{app}\bin"; Components: core; Flags: ignoreversion; Check: Is64BitInstallMode
 Source: "{#StageDir}\win-x64\bin\idevice-usbmuxd.exe"; DestDir: "{app}\bin"; Components: core; Flags: ignoreversion; Check: Is64BitInstallMode
 Source: "{#StageDir}\win-x64\bin\idevice_driver.dll";  DestDir: "{app}\bin"; Components: core; Flags: ignoreversion; Check: Is64BitInstallMode
 
 ; --- Native x86 Runtime (installed on 32-bit Windows) ---
 Source: "{#StageDir}\win-x86\bin\CiderBusGUI.exe";     DestDir: "{app}\bin"; Components: core; Flags: ignoreversion; Check: not Is64BitInstallMode
+Source: "{#StageDir}\win-x86\bin\CiderBusShell.dll";   DestDir: "{app}\bin"; Components: core; Flags: ignoreversion; Check: not Is64BitInstallMode
 Source: "{#StageDir}\win-x86\bin\idevice-usbmuxd.exe"; DestDir: "{app}\bin"; Components: core; Flags: ignoreversion; Check: not Is64BitInstallMode
 Source: "{#StageDir}\win-x86\bin\idevice_driver.dll";  DestDir: "{app}\bin"; Components: core; Flags: ignoreversion; Check: not Is64BitInstallMode
 
@@ -124,12 +127,14 @@ Name: "{group}\Documentation (README)";           Filename: "{app}\README.md"
 Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
 
 [Run]
+Filename: "{sys}\regsvr32.exe"; Parameters: "/s ""{app}\bin\CiderBusShell.dll"""; StatusMsg: "Registering CiderBus Explorer Shell Namespace Extension..."; Flags: runhidden waituntilterminated; Tasks: registershell
 Filename: "{app}\bin\{#MyAppExeName}"; Parameters: "install-service"; StatusMsg: "Registering AppleMobileDeviceOSS Windows Service..."; Flags: runhidden waituntilterminated; Tasks: installservice
 Filename: "{sys}\sc.exe"; Parameters: "start AppleMobileDeviceOSS"; StatusMsg: "Starting AppleMobileDeviceOSS Windows Service..."; Flags: runhidden waituntilterminated; Tasks: installservice
 Filename: "{sys}\pnputil.exe"; Parameters: "/add-driver ""{app}\driver\usbaapl_oss.inf"" /install"; StatusMsg: "Installing CiderBus USB Driver..."; Flags: runhidden waituntilterminated; Tasks: installdriver
 Filename: "{app}\bin\{#MyGuiExeName}"; Description: "Launch CiderBus Control Center"; Flags: nowait postinstall skipifsilent
 
 [UninstallRun]
+Filename: "{sys}\regsvr32.exe"; Parameters: "/s /u ""{app}\bin\CiderBusShell.dll"""; Flags: runhidden waituntilterminated; RunOnceId: "UnregisterCiderBusShell"
 Filename: "{app}\bin\{#MyAppExeName}"; Parameters: "uninstall-service"; Flags: runhidden waituntilterminated; RunOnceId: "UninstallUsbmuxService"
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM {#MyGuiExeName}"; Flags: runhidden; RunOnceId: "StopCiderBusGui"
 Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM {#MyAppExeName}"; Flags: runhidden; RunOnceId: "StopUsbmuxDaemon"

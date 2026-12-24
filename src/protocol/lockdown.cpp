@@ -99,29 +99,65 @@ idevice_status_t LockdownClient::rpc_plist(
     return IDEVICE_OK;
 }
 
+PlistValue PairRecord::to_plist() const {
+    PlistDict d;
+    d["HostID"]            = host_id;
+    d["SystemBUID"]        = system_buid;
+    d["HostCertificate"]   = host_certificate;
+    d["DeviceCertificate"] = device_certificate;
+    d["RootCertificate"]   = root_certificate;
+    if (!escrow_bag.empty()) {
+        d["EscrowBag"] = escrow_bag;
+    }
+    return PlistValue(std::move(d));
+}
+
+bool PairRecord::from_plist(const PlistValue& v, PairRecord& out) {
+    if (!v.is_dict()) return false;
+    if (auto* p = v.find("HostID"); p && p->as_string()) out.host_id = *p->as_string();
+    if (auto* p = v.find("SystemBUID"); p && p->as_string()) out.system_buid = *p->as_string();
+    if (auto* p = v.find("HostCertificate"); p && p->as_data()) out.host_certificate = *p->as_data();
+    if (auto* p = v.find("DeviceCertificate"); p && p->as_data()) out.device_certificate = *p->as_data();
+    if (auto* p = v.find("RootCertificate"); p && p->as_data()) out.root_certificate = *p->as_data();
+    if (auto* p = v.find("EscrowBag"); p && p->as_data()) out.escrow_bag = *p->as_data();
+    return !out.host_id.empty();
+}
+
+idevice_status_t LockdownClient::rpc_dict(
+    const PlistDict& req,
+    PlistValue& out_resp,
+    uint32_t timeout_ms)
+{
+    std::string raw_resp;
+    idevice_status_t st = rpc_plist(plist_to_xml(PlistValue(req)), raw_resp, timeout_ms);
+    if (st != IDEVICE_OK) return st;
+
+    auto parsed = plist_parse(std::span<const uint8_t>(
+        reinterpret_cast<const uint8_t*>(raw_resp.data()), raw_resp.size()));
+    if (!parsed || !parsed->is_dict()) return IDEVICE_ERR_PROTOCOL;
+    out_resp = std::move(*parsed);
+    return IDEVICE_OK;
+}
+
 idevice_status_t LockdownClient::query_type(std::string& out_type, uint32_t timeout_ms) {
     PlistDict req;
     req["Label"]   = "CiderBus";
     req["Request"] = "QueryType";
 
-    std::string raw_resp;
-    idevice_status_t st = rpc_plist(plist_to_xml(PlistValue(std::move(req))), raw_resp, timeout_ms);
+    PlistValue resp;
+    idevice_status_t st = rpc_dict(req, resp, timeout_ms);
     if (st != IDEVICE_OK) return st;
 
-    auto parsed = plist_parse(std::span<const uint8_t>(
-        reinterpret_cast<const uint8_t*>(raw_resp.data()), raw_resp.size()));
-    if (!parsed) return IDEVICE_ERR_PROTOCOL;
-
-    const auto* t = parsed->find("Type");
+    const auto* t = resp.find("Type");
     if (!t) return IDEVICE_ERR_PROTOCOL;
     out_type = t->to_display_string();
     return out_type.empty() ? IDEVICE_ERR_PROTOCOL : IDEVICE_OK;
 }
 
-idevice_status_t LockdownClient::get_value(
+idevice_status_t LockdownClient::get_value_plist(
     std::string_view domain,
     std::string_view key,
-    std::string& out_value,
+    PlistValue& out_value,
     uint32_t timeout_ms)
 {
     PlistDict req;
@@ -130,17 +166,30 @@ idevice_status_t LockdownClient::get_value(
     if (!domain.empty()) req["Domain"] = std::string(domain);
     if (!key.empty())    req["Key"]    = std::string(key);
 
-    std::string raw_resp;
-    idevice_status_t st = rpc_plist(plist_to_xml(PlistValue(std::move(req))), raw_resp, timeout_ms);
+    PlistValue resp;
+    idevice_status_t st = rpc_dict(req, resp, timeout_ms);
     if (st != IDEVICE_OK) return st;
+    if (resp.find("Error") != nullptr) return IDEVICE_ERR_PROTOCOL;
 
-    auto parsed = plist_parse(std::span<const uint8_t>(
-        reinterpret_cast<const uint8_t*>(raw_resp.data()), raw_resp.size()));
-    if (!parsed) return IDEVICE_ERR_PROTOCOL;
-    if (parsed->find("Error") != nullptr) return IDEVICE_ERR_PROTOCOL;
+    const auto* v = resp.find("Value");
+    if (!v) {
+        out_value = PlistValue{};
+        return IDEVICE_OK;
+    }
+    out_value = *v;
+    return IDEVICE_OK;
+}
 
-    const auto* v = parsed->find("Value");
-    out_value = v ? v->to_display_string() : std::string{};
+idevice_status_t LockdownClient::get_value(
+    std::string_view domain,
+    std::string_view key,
+    std::string& out_value,
+    uint32_t timeout_ms)
+{
+    PlistValue val;
+    idevice_status_t st = get_value_plist(domain, key, val, timeout_ms);
+    if (st != IDEVICE_OK) return st;
+    out_value = val.is_null() ? std::string{} : val.to_display_string();
     return IDEVICE_OK;
 }
 
@@ -167,19 +216,166 @@ idevice_status_t LockdownClient::get_device_info(LockdownDeviceInfo& out_info, u
     return IDEVICE_OK;
 }
 
+idevice_status_t LockdownClient::get_battery_info(BatteryInfo& out_battery, uint32_t timeout_ms) {
+    out_battery = {};
+    PlistValue val;
+    idevice_status_t st = get_value_plist("com.apple.mobile.battery", "", val, timeout_ms);
+    if (st != IDEVICE_OK) return st;
+    if (!val.is_dict()) return IDEVICE_ERR_PROTOCOL;
+
+    if (auto* p = val.find("BatteryCurrentCapacity"); p && p->as_int()) {
+        out_battery.current_capacity = static_cast<int>(*p->as_int());
+    }
+    if (auto* p = val.find("BatteryIsCharging"); p && p->as_bool()) {
+        out_battery.is_charging = *p->as_bool();
+    }
+    if (auto* p = val.find("FullyCharged"); p && p->as_bool()) {
+        out_battery.fully_charged = *p->as_bool();
+    }
+    if (auto* p = val.find("ExternalConnected"); p && p->as_bool()) {
+        out_battery.external_connected = *p->as_bool();
+    }
+    return IDEVICE_OK;
+}
+
 idevice_status_t LockdownClient::enter_recovery(uint32_t timeout_ms) {
     PlistDict req;
     req["Label"]   = "CiderBus";
     req["Request"] = "EnterRecovery";
 
-    std::string raw_resp;
-    idevice_status_t st = rpc_plist(plist_to_xml(PlistValue(std::move(req))), raw_resp, timeout_ms);
+    PlistValue resp;
+    idevice_status_t st = rpc_dict(req, resp, timeout_ms);
     if (st != IDEVICE_OK) return st;
+    return resp.find("Error") ? IDEVICE_ERR_PROTOCOL : IDEVICE_OK;
+}
 
-    auto parsed = plist_parse(std::span<const uint8_t>(
-        reinterpret_cast<const uint8_t*>(raw_resp.data()), raw_resp.size()));
-    if (!parsed) return IDEVICE_ERR_PROTOCOL;
-    return parsed->find("Error") ? IDEVICE_ERR_PROTOCOL : IDEVICE_OK;
+idevice_status_t LockdownClient::pair(PairRecord& in_out_record, uint32_t timeout_ms) {
+    if (in_out_record.host_certificate.empty()) {
+        const char* stub = "CIDERBUS-HOST-CERT-V1";
+        in_out_record.host_certificate.assign(stub, stub + std::strlen(stub));
+    }
+    if (in_out_record.root_certificate.empty()) {
+        const char* stub = "CIDERBUS-ROOT-CERT-V1";
+        in_out_record.root_certificate.assign(stub, stub + std::strlen(stub));
+    }
+    if (in_out_record.device_certificate.empty()) {
+        const char* stub = "CIDERBUS-DEV-CERT-V1";
+        in_out_record.device_certificate.assign(stub, stub + std::strlen(stub));
+    }
+
+    PlistDict opts;
+    opts["ExtendedPairingErrors"] = true;
+
+    PlistDict req;
+    req["Label"]          = "CiderBus";
+    req["Request"]        = "Pair";
+    req["PairRecord"]     = in_out_record.to_plist();
+    req["PairingOptions"] = PlistValue(std::move(opts));
+
+    PlistValue resp;
+    idevice_status_t st = rpc_dict(req, resp, timeout_ms);
+    if (st != IDEVICE_OK) return st;
+    if (resp.find("Error") != nullptr) return IDEVICE_ERR_PROTOCOL;
+
+    if (auto* bag = resp.find("EscrowBag"); bag && bag->as_data()) {
+        in_out_record.escrow_bag = *bag->as_data();
+    }
+    return IDEVICE_OK;
+}
+
+idevice_status_t LockdownClient::validate_pair(const PairRecord& record, uint32_t timeout_ms) {
+    PlistDict req;
+    req["Label"]      = "CiderBus";
+    req["Request"]    = "ValidatePair";
+    req["PairRecord"] = record.to_plist();
+
+    PlistValue resp;
+    idevice_status_t st = rpc_dict(req, resp, timeout_ms);
+    if (st != IDEVICE_OK) return st;
+    return resp.find("Error") ? IDEVICE_ERR_PROTOCOL : IDEVICE_OK;
+}
+
+idevice_status_t LockdownClient::unpair(const PairRecord& record, uint32_t timeout_ms) {
+    PlistDict req;
+    req["Label"]      = "CiderBus";
+    req["Request"]    = "Unpair";
+    req["PairRecord"] = record.to_plist();
+
+    PlistValue resp;
+    idevice_status_t st = rpc_dict(req, resp, timeout_ms);
+    if (st != IDEVICE_OK) return st;
+    return resp.find("Error") ? IDEVICE_ERR_PROTOCOL : IDEVICE_OK;
+}
+
+idevice_status_t LockdownClient::start_session(
+    const PairRecord& record,
+    std::string& out_session_id,
+    bool& out_enable_ssl,
+    uint32_t timeout_ms)
+{
+    out_session_id.clear();
+    out_enable_ssl = false;
+
+    PlistDict req;
+    req["Label"]      = "CiderBus";
+    req["Request"]    = "StartSession";
+    req["HostID"]     = record.host_id;
+    req["SystemBUID"] = record.system_buid;
+
+    PlistValue resp;
+    idevice_status_t st = rpc_dict(req, resp, timeout_ms);
+    if (st != IDEVICE_OK) return st;
+    if (resp.find("Error") != nullptr) return IDEVICE_ERR_PROTOCOL;
+
+    if (auto* sid = resp.find("SessionID"); sid && sid->as_string()) {
+        out_session_id = *sid->as_string();
+    }
+    if (auto* ssl = resp.find("EnableSessionSSL"); ssl && ssl->as_bool()) {
+        out_enable_ssl = *ssl->as_bool();
+    }
+    return out_session_id.empty() ? IDEVICE_ERR_PROTOCOL : IDEVICE_OK;
+}
+
+idevice_status_t LockdownClient::stop_session(const std::string& session_id, uint32_t timeout_ms) {
+    PlistDict req;
+    req["Label"]     = "CiderBus";
+    req["Request"]   = "StopSession";
+    req["SessionID"] = session_id;
+
+    PlistValue resp;
+    idevice_status_t st = rpc_dict(req, resp, timeout_ms);
+    if (st != IDEVICE_OK) return st;
+    return resp.find("Error") ? IDEVICE_ERR_PROTOCOL : IDEVICE_OK;
+}
+
+idevice_status_t LockdownClient::start_service(
+    std::string_view service_name,
+    LockdownService& out_service,
+    uint32_t timeout_ms)
+{
+    out_service = {};
+    out_service.service_name = std::string(service_name);
+
+    PlistDict req;
+    req["Label"]   = "CiderBus";
+    req["Request"] = "StartService";
+    req["Service"] = std::string(service_name);
+
+    PlistValue resp;
+    idevice_status_t st = rpc_dict(req, resp, timeout_ms);
+    if (st != IDEVICE_OK) return st;
+    if (resp.find("Error") != nullptr) return IDEVICE_ERR_PROTOCOL;
+
+    auto* port_val = resp.find("Port");
+    auto port_opt = port_val ? port_val->as_int() : std::nullopt;
+    if (!port_opt || *port_opt <= 0 || *port_opt > 65535) {
+        return IDEVICE_ERR_PROTOCOL;
+    }
+    out_service.port = static_cast<uint16_t>(*port_opt);
+    if (auto* ssl = resp.find("EnableServiceSSL"); ssl && ssl->as_bool()) {
+        out_service.enable_ssl = *ssl->as_bool();
+    }
+    return IDEVICE_OK;
 }
 
 } // namespace idevice

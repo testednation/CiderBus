@@ -23,10 +23,14 @@
 #include "hotplug.hpp"
 #include "mux_daemon.hpp"
 #include "port_proxy.hpp"
+#include "../protocol/afc.hpp"
 #include "../protocol/dfu.hpp"
+#include "../protocol/diagnostics.hpp"
+#include "../protocol/install_proxy.hpp"
 #include "../protocol/lockdown.hpp"
 #include "../protocol/pcap_writer.hpp"
 #include "../protocol/recovery.hpp"
+#include "../protocol/syslog_relay.hpp"
 #include "../transport/mock_transport.hpp"
 
 namespace {
@@ -148,6 +152,33 @@ int uninstall_windows_service() {
     std::cout << "Uninstalled Windows Service '" << kServiceName << "'.\n";
     return 0;
 }
+
+int register_shell_extension(bool reg) {
+    char exe_path[MAX_PATH] = {};
+    GetModuleFileNameA(nullptr, exe_path, MAX_PATH);
+    char* slash = std::strrchr(exe_path, '\\');
+    std::string dll_path = slash
+        ? std::string(exe_path, static_cast<size_t>(slash - exe_path + 1)) + "CiderBusShell.dll"
+        : "CiderBusShell.dll";
+
+    HMODULE h = LoadLibraryA(dll_path.c_str());
+    if (!h) {
+        std::cerr << "Failed to load " << dll_path << " (error " << GetLastError() << ")\n";
+        return 1;
+    }
+    using RegFn = HRESULT (STDAPICALLTYPE*)();
+    auto fn = reinterpret_cast<RegFn>(
+        GetProcAddress(h, reg ? "DllRegisterServer" : "DllUnregisterServer"));
+    HRESULT hr = fn ? fn() : E_FAIL;
+    FreeLibrary(h);
+    if (SUCCEEDED(hr)) {
+        std::cout << (reg ? "Registered " : "Unregistered ") << "CiderBus Explorer Shell Namespace Extension.\n";
+        return 0;
+    }
+    std::cerr << "Shell extension " << (reg ? "registration" : "unregistration")
+              << " failed (HRESULT=0x" << std::hex << hr << std::dec << ")\n";
+    return 1;
+}
 #endif
 
 bool read_file_bytes(const std::string& path, std::vector<uint8_t>& out) {
@@ -160,34 +191,56 @@ bool read_file_bytes(const std::string& path, std::vector<uint8_t>& out) {
     return static_cast<bool>(ifs.read(reinterpret_cast<char*>(out.data()), sz));
 }
 
+bool write_file_bytes(const std::string& path, const std::vector<uint8_t>& data) {
+    std::ofstream ofs(path, std::ios::binary | std::ios::trunc);
+    if (!ofs.is_open()) return false;
+    if (!data.empty()) {
+        ofs.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
+    }
+    return static_cast<bool>(ofs);
+}
+
 void print_usage(const char* prog) {
     std::cout
-        << "CiderBus v1.1.1 - Apple Mobile Device USB Driver & USBMux CLI\n\n"
+        << "CiderBus v1.2.0 - Apple Mobile Device USB Driver, USBMux & Explorer Shell CLI\n\n"
         << "Usage: " << prog << " [options] <command> [args...]\n\n"
         << "Global Options:\n"
-        << "  --mock                        Use built-in simulated Normal/Recovery/DFU devices\n"
-        << "  --pcap <file.pcap>            Capture USBMux TCP-over-USB traffic to Wireshark .pcap\n"
+        << "  --mock                          Use built-in simulated Normal/Recovery/DFU devices\n"
+        << "  --pcap <file.pcap>              Capture USBMux TCP-over-USB traffic to Wireshark .pcap\n"
 #ifndef _WIN32
-        << "  --unix <socket_path>          Bind daemon to a POSIX Unix domain socket (e.g. /var/run/usbmuxd)\n"
+        << "  --unix <socket_path>            Bind daemon to a POSIX Unix domain socket (e.g. /var/run/usbmuxd)\n"
 #endif
         << "\nCommands:\n"
-        << "  list                          Enumerate connected Apple Mobile Devices\n"
-        << "  watch                         Watch live USB hotplug attach/detach events\n"
-        << "  info <id>                     Query Lockdown device info (model, iOS version, UDID)\n"
-        << "  proxy <id> <lport>:<dport>    Forward local TCP port to iDevice port (iproxy)\n"
-        << "  daemon [port|--unix <path>]   Run usbmuxd-compatible TCP or Unix socket server (default: 27015)\n"
-        << "  enter-recovery <id>           Reboot Normal-mode device into Recovery mode\n"
-        << "  exit-recovery <id>            Set auto-boot=true, saveenv, and reboot Recovery device\n"
-        << "  recovery <id> <cmd>           Send an iBoot command to a Recovery-mode device\n"
-        << "  recovery-getenv <id> <var>    Query an iBoot environment variable\n"
-        << "  recovery-upload <id> <file>   Upload an image file to Recovery mode over Bulk OUT\n"
-        << "  dfu-status <id>               Query USB DFU status & state\n"
-        << "  dfu-send <id> <file>          Upload an image file over USB DFU 1.1 (2048B blocks)\n"
-        << "  dfu-abort <id>                Send DFU_ABORT to a DFU-mode device\n"
+        << "  list                            Enumerate connected Apple Mobile Devices\n"
+        << "  watch                           Watch live USB hotplug attach/detach events\n"
+        << "  info <id>                       Query Lockdown device info (model, iOS version, UDID)\n"
+        << "  pair <id>                       Pair host with iDevice via lockdownd\n"
+        << "  unpair <id>                     Unpair host from iDevice via lockdownd\n"
+        << "  afc ls <id> [path]              List iDevice Media files over com.apple.afc\n"
+        << "  afc info <id> [path]            Query AFC storage or file info\n"
+        << "  afc get <id> <remote> <local>   Download file from iDevice over AFC\n"
+        << "  afc put <id> <local> <remote>   Upload file to iDevice over AFC\n"
+        << "  afc mkdir <id> <path>           Create directory on iDevice over AFC\n"
+        << "  afc rm <id> <path>              Remove file/directory on iDevice over AFC\n"
+        << "  syslog <id> [--filter <txt>]    Stream live iOS console syslog (com.apple.syslog_relay)\n"
+        << "  diagnostics <id> [cmd]          Battery health / power (battery|restart|shutdown|sleep)\n"
+        << "  apps <id> [type] [fmt]          List installed apps (Any|User|System) (text|json|csv)\n"
+        << "  proxy <id> <lport>:<dport>      Forward local TCP port to iDevice port (iproxy)\n"
+        << "  daemon [port|--unix <path>]     Run usbmuxd-compatible TCP or Unix socket server (default: 27015)\n"
+        << "  enter-recovery <id>             Reboot Normal-mode device into Recovery mode\n"
+        << "  exit-recovery <id>              Set auto-boot=true, saveenv, and reboot Recovery device\n"
+        << "  recovery <id> <cmd>             Send an iBoot command to a Recovery-mode device\n"
+        << "  recovery-getenv <id> <var>      Query an iBoot environment variable\n"
+        << "  recovery-upload <id> <file>     Upload an image file to Recovery mode over Bulk OUT\n"
+        << "  dfu-status <id>                 Query USB DFU status & state\n"
+        << "  dfu-send <id> <file>            Upload an image file over USB DFU 1.1 (2048B blocks)\n"
+        << "  dfu-abort <id>                  Send DFU_ABORT to a DFU-mode device\n"
 #ifdef _WIN32
-        << "  service                       Run under Windows Service Control Manager (SCM)\n"
-        << "  install-service               Register AppleMobileDeviceOSS Windows Service\n"
-        << "  uninstall-service             Stop & remove AppleMobileDeviceOSS Windows Service\n"
+        << "  shell-register                  Register CiderBus Windows Explorer Shell Namespace\n"
+        << "  shell-unregister                Unregister CiderBus Windows Explorer Shell Namespace\n"
+        << "  service                         Run under Windows Service Control Manager (SCM)\n"
+        << "  install-service                 Register AppleMobileDeviceOSS Windows Service\n"
+        << "  uninstall-service               Stop & remove AppleMobileDeviceOSS Windows Service\n"
 #endif
         ;
 }
@@ -196,39 +249,8 @@ std::shared_ptr<idevice::DriverContext> make_context(bool use_mock) {
     if (!use_mock) {
         return idevice::DriverContext::create_default();
     }
-    auto mock = std::make_shared<idevice::MockUsbTransport>();
-
-    idevice::MockDeviceConfig normal;
-    normal.device_id  = 1;
-    normal.product_id = IDEVICE_PID_IOS_COMPOSITE;
-    normal.serial     = "00008110001A2B3C4D5E6F7A";
-    normal.tcp_services[idevice::LOCKDOWN_PORT] = idevice::MockUsbTransport::make_lockdownd_handler(
-        "CiderBus Test iPhone",
-        "iPhone15,2",
-        "18.2",
-        "00008110-001A2B3C4D5E6F7A");
-    normal.tcp_services[22] = [](std::span<const uint8_t> req) {
-        std::string resp = "SSH-2.0-OpenSSH_CiderBusMock\r\n" +
-                           std::string(reinterpret_cast<const char*>(req.data()), req.size());
-        return std::vector<uint8_t>(resp.begin(), resp.end());
-    };
-    mock->add_device(std::move(normal));
-
-    idevice::MockDeviceConfig rec;
-    rec.device_id  = 2;
-    rec.product_id = IDEVICE_PID_RECOVERY_V2;
-    rec.serial     = "CPID:8110 CPRV:10 CPFM:03 SCEP:01 BDID:0C ECID:001A2B3C4D5E6F7A IBFL:3C SRNM:[F2LXYZ1234]";
-    rec.recovery_env["auto-boot"]     = "false";
-    rec.recovery_env["build-version"] = "iBoot-8419.80.7";
-    mock->add_device(std::move(rec));
-
-    idevice::MockDeviceConfig dfu;
-    dfu.device_id  = 3;
-    dfu.product_id = IDEVICE_PID_DFU;
-    dfu.serial     = "CPID:8110 CPRV:10 CPFM:03 SCEP:01 BDID:0C ECID:001A2B3C4D5E6F7A IBFL:3C SRTG:[iBoot-6338.0.0.200.19]";
-    mock->add_device(std::move(dfu));
-
-    return std::make_shared<idevice::DriverContext>(mock);
+    return std::make_shared<idevice::DriverContext>(
+        idevice::MockUsbTransport::create_demo_transport());
 }
 
 } // namespace
@@ -277,6 +299,12 @@ int main(int argc, char** argv) {
     if (cmd == "uninstall-service") {
         return uninstall_windows_service();
     }
+    if (cmd == "shell-register") {
+        return register_shell_extension(true);
+    }
+    if (cmd == "shell-unregister") {
+        return register_shell_extension(false);
+    }
 #endif
 
     auto ctx = make_context(use_mock);
@@ -292,6 +320,169 @@ int main(int argc, char** argv) {
             }
         }
     };
+
+    if ((cmd == "pair" || cmd == "unpair") && argi < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi]));
+        idevice_status_t st = IDEVICE_OK;
+        auto sess = ctx->open_mux(id, &st);
+        if (!sess) { std::cerr << "open_mux failed: " << idevice_status_str(st) << "\n"; return 1; }
+        attach_pcap(sess);
+        auto ld = idevice::LockdownClient::connect(sess, 5000, &st);
+        if (!ld) { std::cerr << "lockdownd connect failed: " << idevice_status_str(st) << "\n"; return 1; }
+        idevice::PairRecord rec;
+        if (cmd == "pair") {
+            st = ld->pair(rec);
+            std::cout << "Pair -> " << idevice_status_str(st)
+                      << " (HostID=" << rec.host_id << ")\n";
+        } else {
+            st = ld->unpair(rec);
+            std::cout << "Unpair -> " << idevice_status_str(st) << "\n";
+        }
+        return st == IDEVICE_OK ? 0 : 1;
+    }
+
+    if (cmd == "afc" && argi + 1 < argc) {
+        std::string sub = argv[argi++];
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi++]));
+        idevice_status_t st = IDEVICE_OK;
+        auto sess = ctx->open_mux(id, &st);
+        if (!sess) { std::cerr << "open_mux failed: " << idevice_status_str(st) << "\n"; return 1; }
+        attach_pcap(sess);
+        auto afc = idevice::AfcClient::connect(sess, 5000, &st);
+        if (!afc) { std::cerr << "AFC connect failed: " << idevice_status_str(st) << "\n"; return 1; }
+
+        if (sub == "ls") {
+            std::string path = (argi < argc) ? argv[argi] : "/";
+            std::vector<std::string> entries;
+            st = afc->read_directory(path, entries);
+            if (st != IDEVICE_OK) { std::cerr << "afc ls failed: " << idevice_status_str(st) << "\n"; return 1; }
+            for (const auto& name : entries) {
+                std::string full = (path == "/") ? ("/" + name) : (path + "/" + name);
+                idevice::AfcFileInfo fi{};
+                afc->get_file_info(full, fi);
+                std::cout << (fi.is_dir ? "[DIR]  " : "[FILE] ")
+                          << std::setw(10) << fi.size << "  " << name << "\n";
+            }
+            return 0;
+        }
+        if (sub == "info") {
+            if (argi < argc) {
+                idevice::AfcFileInfo fi{};
+                st = afc->get_file_info(argv[argi], fi);
+                if (st != IDEVICE_OK) { std::cerr << "afc info failed: " << idevice_status_str(st) << "\n"; return 1; }
+                for (const auto& [k, v] : fi.raw) std::cout << k << ": " << v << "\n";
+            } else {
+                std::map<std::string, std::string> dev_info;
+                st = afc->get_device_info(dev_info);
+                if (st != IDEVICE_OK) { std::cerr << "afc devinfo failed: " << idevice_status_str(st) << "\n"; return 1; }
+                for (const auto& [k, v] : dev_info) std::cout << k << ": " << v << "\n";
+            }
+            return 0;
+        }
+        if (sub == "get" && argi + 1 < argc) {
+            std::string remote = argv[argi], local = argv[argi + 1];
+            std::vector<uint8_t> data;
+            st = afc->read_file(remote, data);
+            if (st != IDEVICE_OK) { std::cerr << "afc get failed: " << idevice_status_str(st) << "\n"; return 1; }
+            if (!write_file_bytes(local, data)) { std::cerr << "Failed to write " << local << "\n"; return 1; }
+            std::cout << "Downloaded " << data.size() << " bytes: " << remote << " -> " << local << "\n";
+            return 0;
+        }
+        if (sub == "put" && argi + 1 < argc) {
+            std::string local = argv[argi], remote = argv[argi + 1];
+            std::vector<uint8_t> data;
+            if (!read_file_bytes(local, data)) { std::cerr << "Failed to read " << local << "\n"; return 1; }
+            st = afc->write_file(remote, data);
+            if (st != IDEVICE_OK) { std::cerr << "afc put failed: " << idevice_status_str(st) << "\n"; return 1; }
+            std::cout << "Uploaded " << data.size() << " bytes: " << local << " -> " << remote << "\n";
+            return 0;
+        }
+        if (sub == "mkdir" && argi < argc) {
+            st = afc->make_directory(argv[argi]);
+            std::cout << "afc mkdir -> " << idevice_status_str(st) << "\n";
+            return st == IDEVICE_OK ? 0 : 1;
+        }
+        if (sub == "rm" && argi < argc) {
+            st = afc->remove_path(argv[argi]);
+            std::cout << "afc rm -> " << idevice_status_str(st) << "\n";
+            return st == IDEVICE_OK ? 0 : 1;
+        }
+        print_usage(argv[0]);
+        return 1;
+    }
+
+    if (cmd == "syslog" && argi < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi++]));
+        std::string filter;
+        size_t max_lines = 0;
+        while (argi < argc) {
+            std::string_view a = argv[argi];
+            if (a == "--filter" && argi + 1 < argc) { filter = argv[argi + 1]; argi += 2; }
+            else if (a == "--max" && argi + 1 < argc) { max_lines = std::stoul(argv[argi + 1]); argi += 2; }
+            else ++argi;
+        }
+        std::signal(SIGINT, signal_handler);
+        std::signal(SIGTERM, signal_handler);
+        idevice_status_t st = IDEVICE_OK;
+        auto sess = ctx->open_mux(id, &st);
+        if (!sess) { std::cerr << "open_mux failed: " << idevice_status_str(st) << "\n"; return 1; }
+        auto sl = idevice::SyslogRelayClient::connect(sess, 5000, &st);
+        if (!sl) { std::cerr << "syslog_relay connect failed: " << idevice_status_str(st) << "\n"; return 1; }
+        st = sl->stream([](const std::string& line) { std::cout << line << "\n"; }, g_stop, filter, max_lines);
+        return st == IDEVICE_OK ? 0 : 1;
+    }
+
+    if (cmd == "diagnostics" && argi < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi++]));
+        std::string action = (argi < argc) ? argv[argi] : "battery";
+        idevice_status_t st = IDEVICE_OK;
+        auto sess = ctx->open_mux(id, &st);
+        if (!sess) { std::cerr << "open_mux failed: " << idevice_status_str(st) << "\n"; return 1; }
+        auto diag = idevice::DiagnosticsClient::connect(sess, 5000, &st);
+        if (!diag) { std::cerr << "diagnostics_relay connect failed: " << idevice_status_str(st) << "\n"; return 1; }
+        if (action == "battery") {
+            idevice::BatteryInfo bi{};
+            st = diag->get_battery_diagnostics(bi);
+            if (st != IDEVICE_OK) { std::cerr << "battery diagnostics failed: " << idevice_status_str(st) << "\n"; return 1; }
+            std::cout << "Capacity:       " << bi.current_capacity << "%\n"
+                      << "Charging:       " << (bi.is_charging ? "Yes" : "No") << "\n"
+                      << "CycleCount:     " << bi.cycle_count << "\n"
+                      << "DesignCapacity: " << bi.design_capacity_mah << " mAh\n"
+                      << "MaxCapacity:    " << bi.max_capacity_mah << " mAh\n"
+                      << "Voltage:        " << bi.voltage_mv << " mV\n"
+                      << "Temperature:    " << std::fixed << std::setprecision(2) << bi.temperature_c << " C\n";
+            return 0;
+        }
+        if (action == "restart")  st = diag->restart();
+        else if (action == "shutdown") st = diag->shutdown();
+        else if (action == "sleep")    st = diag->sleep();
+        else { print_usage(argv[0]); return 1; }
+        std::cout << "diagnostics " << action << " -> " << idevice_status_str(st) << "\n";
+        return st == IDEVICE_OK ? 0 : 1;
+    }
+
+    if (cmd == "apps" && argi < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi++]));
+        std::string app_type = (argi < argc) ? argv[argi++] : "Any";
+        std::string fmt      = (argi < argc) ? argv[argi++] : "text";
+        idevice_status_t st = IDEVICE_OK;
+        auto sess = ctx->open_mux(id, &st);
+        if (!sess) { std::cerr << "open_mux failed: " << idevice_status_str(st) << "\n"; return 1; }
+        auto ip = idevice::InstallProxyClient::connect(sess, 5000, &st);
+        if (!ip) { std::cerr << "installation_proxy connect failed: " << idevice_status_str(st) << "\n"; return 1; }
+        std::vector<idevice::InstalledAppInfo> apps;
+        st = ip->browse_apps(app_type, apps);
+        if (st != IDEVICE_OK) { std::cerr << "browse_apps failed: " << idevice_status_str(st) << "\n"; return 1; }
+        if (fmt == "json") std::cout << idevice::InstallProxyClient::to_json(apps);
+        else if (fmt == "csv") std::cout << idevice::InstallProxyClient::to_csv(apps);
+        else {
+            for (const auto& a : apps) {
+                std::cout << "[" << a.app_type << "] " << a.bundle_id
+                          << " (" << a.display_name << " v" << a.short_version << ")\n";
+            }
+        }
+        return 0;
+    }
 
     if (cmd == "list") {
         auto devs = ctx->enumerate();

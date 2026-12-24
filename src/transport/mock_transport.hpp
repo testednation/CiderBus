@@ -63,6 +63,29 @@ public:
         std::string udid,
         std::function<void()> on_enter_recovery = nullptr);
 
+    /** Creates a stateful virtual Apple File Conduit (com.apple.afc) service handler. */
+    static MockTcpServiceHandler make_afc_handler();
+
+    /** Creates a simulated com.apple.syslog_relay streaming console log handler. */
+    static MockTcpServiceHandler make_syslog_handler();
+
+    /** Creates a simulated com.apple.mobile.diagnostics_relay handler. */
+    static MockTcpServiceHandler make_diagnostics_handler();
+
+    /** Creates a simulated com.apple.mobile.installation_proxy handler. */
+    static MockTcpServiceHandler make_install_proxy_handler();
+
+    /** Populates a MockDeviceConfig with lockdownd + AFC + Syslog + Diagnostics + InstallProxy. */
+    static void attach_v12_services(
+        MockDeviceConfig& cfg,
+        std::string device_name,
+        std::string product_type,
+        std::string product_version,
+        std::string udid);
+
+    /** Creates a pre-populated MockUsbTransport with Normal, Recovery, and DFU demo devices. */
+    static std::shared_ptr<MockUsbTransport> create_demo_transport();
+
     std::string name() const override { return "mock-usb"; }
     std::vector<DeviceDescriptor> enumerate() const override;
     std::unique_ptr<UsbDeviceHandle> open(

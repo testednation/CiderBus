@@ -9,9 +9,12 @@
 #include <condition_variable>
 #include <cstring>
 #include <deque>
+#include <map>
+#include <set>
 #include <sstream>
 
 #include "../protocol/dfu.hpp"
+#include "../protocol/plist.hpp"
 #include "../protocol/usbmux_usb.hpp"
 
 namespace idevice {
@@ -457,7 +460,8 @@ MockTcpServiceHandler MockUsbTransport::make_lockdownd_handler(
     std::string udid,
     std::function<void()> on_enter_recovery)
 {
-    auto wrap_plist = [](const std::string& xml) {
+    auto wrap_plist = [](const PlistValue& v) {
+        std::string xml = plist_to_xml(v);
         std::vector<uint8_t> out(4 + xml.size());
         uint32_t n = static_cast<uint32_t>(xml.size());
         out[0] = static_cast<uint8_t>((n >> 24) & 0xFFu);
@@ -468,56 +472,603 @@ MockTcpServiceHandler MockUsbTransport::make_lockdownd_handler(
         return out;
     };
 
+    struct LockState {
+        std::mutex mu;
+        std::set<std::string> paired_hosts;
+        uint32_t next_session = 1;
+    };
+    auto state = std::make_shared<LockState>();
+
     return [device_name = std::move(device_name),
             product_type = std::move(product_type),
             product_version = std::move(product_version),
             udid = std::move(udid),
             on_enter_recovery = std::move(on_enter_recovery),
+            state,
             wrap_plist](std::span<const uint8_t> req) -> std::vector<uint8_t> {
         if (req.size() <= 4) return {};
-        std::string xml(reinterpret_cast<const char*>(req.data() + 4), req.size() - 4);
+        auto parsed = plist_parse(req.subspan(4));
+        if (!parsed || !parsed->is_dict()) return {};
 
-        if (xml.find("<string>QueryType</string>") != std::string::npos) {
-            return wrap_plist(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-                "<plist version=\"1.0\"><dict>"
-                "<key>Request</key><string>QueryType</string>"
-                "<key>Type</key><string>com.apple.mobile.lockdown</string>"
-                "</dict></plist>");
+        const auto* rval = parsed->find("Request");
+        if (!rval || !rval->as_string()) return {};
+        const std::string& r = *rval->as_string();
+
+        if (r == "QueryType") {
+            PlistDict resp;
+            resp["Request"] = "QueryType";
+            resp["Type"]    = "com.apple.mobile.lockdown";
+            return wrap_plist(PlistValue(std::move(resp)));
         }
 
-        if (xml.find("<string>EnterRecovery</string>") != std::string::npos) {
+        if (r == "EnterRecovery") {
             if (on_enter_recovery) on_enter_recovery();
-            return wrap_plist(
-                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-                "<plist version=\"1.0\"><dict>"
-                "<key>Request</key><string>EnterRecovery</string>"
-                "</dict></plist>");
+            PlistDict resp;
+            resp["Request"] = "EnterRecovery";
+            return wrap_plist(PlistValue(std::move(resp)));
         }
 
-        if (xml.find("<string>GetValue</string>") != std::string::npos) {
-            auto kv = [&](const std::string& key, const std::string& val) {
-                return wrap_plist(
-                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-                    "<plist version=\"1.0\"><dict>"
-                    "<key>Key</key><string>" + key + "</string>"
-                    "<key>Request</key><string>GetValue</string>"
-                    "<key>Value</key><string>" + val + "</string>"
-                    "</dict></plist>");
-            };
-            if (xml.find("<string>DeviceName</string>") != std::string::npos)      return kv("DeviceName", device_name);
-            if (xml.find("<string>ProductType</string>") != std::string::npos)     return kv("ProductType", product_type);
-            if (xml.find("<string>ProductVersion</string>") != std::string::npos)  return kv("ProductVersion", product_version);
-            if (xml.find("<string>BuildVersion</string>") != std::string::npos)    return kv("BuildVersion", "22C150");
-            if (xml.find("<string>HardwareModel</string>") != std::string::npos)   return kv("HardwareModel", "D73AP");
-            if (xml.find("<string>SerialNumber</string>") != std::string::npos)    return kv("SerialNumber", "F2LCIDERBUS1");
-            if (xml.find("<string>UniqueDeviceID</string>") != std::string::npos)  return kv("UniqueDeviceID", udid);
-            if (xml.find("<string>CPUArchitecture</string>") != std::string::npos) return kv("CPUArchitecture", "arm64e");
-            return kv("Unknown", "");
+        if (r == "Pair") {
+            std::string host_id;
+            if (auto* pr = parsed->find("PairRecord"); pr && pr->find("HostID") && pr->find("HostID")->as_string()) {
+                host_id = *pr->find("HostID")->as_string();
+            }
+            {
+                std::lock_guard<std::mutex> lk(state->mu);
+                if (!host_id.empty()) state->paired_hosts.insert(host_id);
+            }
+            PlistDict resp;
+            resp["Request"]   = "Pair";
+            const char* bag = "CIDERBUS-ESCROW-BAG-0001";
+            resp["EscrowBag"] = PlistData(bag, bag + std::strlen(bag));
+            return wrap_plist(PlistValue(std::move(resp)));
+        }
+
+        if (r == "ValidatePair") {
+            std::string host_id;
+            if (auto* pr = parsed->find("PairRecord"); pr && pr->find("HostID") && pr->find("HostID")->as_string()) {
+                host_id = *pr->find("HostID")->as_string();
+            }
+            bool ok = false;
+            {
+                std::lock_guard<std::mutex> lk(state->mu);
+                ok = !host_id.empty() && state->paired_hosts.contains(host_id);
+            }
+            PlistDict resp;
+            resp["Request"] = "ValidatePair";
+            if (!ok) resp["Error"] = "InvalidHostID";
+            return wrap_plist(PlistValue(std::move(resp)));
+        }
+
+        if (r == "Unpair") {
+            if (auto* pr = parsed->find("PairRecord"); pr && pr->find("HostID") && pr->find("HostID")->as_string()) {
+                std::lock_guard<std::mutex> lk(state->mu);
+                state->paired_hosts.erase(*pr->find("HostID")->as_string());
+            }
+            PlistDict resp;
+            resp["Request"] = "Unpair";
+            return wrap_plist(PlistValue(std::move(resp)));
+        }
+
+        if (r == "StartSession") {
+            std::string sid;
+            {
+                std::lock_guard<std::mutex> lk(state->mu);
+                sid = "CIDERBUS-SESS-" + std::to_string(state->next_session++);
+            }
+            PlistDict resp;
+            resp["Request"]          = "StartSession";
+            resp["SessionID"]        = sid;
+            resp["EnableSessionSSL"] = false;
+            return wrap_plist(PlistValue(std::move(resp)));
+        }
+
+        if (r == "StopSession") {
+            PlistDict resp;
+            resp["Request"] = "StopSession";
+            return wrap_plist(PlistValue(std::move(resp)));
+        }
+
+        if (r == "StartService") {
+            const auto* svc_val = parsed->find("Service");
+            std::string svc = (svc_val && svc_val->as_string()) ? *svc_val->as_string() : std::string{};
+            uint16_t port = 0;
+            if (svc == "com.apple.afc")                          port = 62079;
+            else if (svc == "com.apple.syslog_relay")            port = 62080;
+            else if (svc == "com.apple.mobile.diagnostics_relay") port = 62081;
+            else if (svc == "com.apple.mobile.installation_proxy") port = 62082;
+
+            PlistDict resp;
+            resp["Request"] = "StartService";
+            resp["Service"] = svc;
+            if (port == 0) {
+                resp["Error"] = "InvalidService";
+            } else {
+                resp["Port"]             = static_cast<int64_t>(port);
+                resp["EnableServiceSSL"] = false;
+            }
+            return wrap_plist(PlistValue(std::move(resp)));
+        }
+
+        if (r == "GetValue") {
+            std::string domain;
+            std::string key;
+            if (auto* d = parsed->find("Domain"); d && d->as_string()) domain = *d->as_string();
+            if (auto* k = parsed->find("Key"); k && k->as_string()) key = *k->as_string();
+
+            PlistDict resp;
+            resp["Request"] = "GetValue";
+            if (!domain.empty()) resp["Domain"] = domain;
+            if (!key.empty())    resp["Key"]    = key;
+
+            if (domain == "com.apple.mobile.battery") {
+                PlistDict bat;
+                bat["BatteryCurrentCapacity"] = static_cast<int64_t>(87);
+                bat["BatteryIsCharging"]      = true;
+                bat["FullyCharged"]           = false;
+                bat["ExternalConnected"]      = true;
+                resp["Value"] = PlistValue(std::move(bat));
+                return wrap_plist(PlistValue(std::move(resp)));
+            }
+
+            if (key == "DeviceName")           resp["Value"] = device_name;
+            else if (key == "ProductType")     resp["Value"] = product_type;
+            else if (key == "ProductVersion")  resp["Value"] = product_version;
+            else if (key == "BuildVersion")    resp["Value"] = "22C150";
+            else if (key == "HardwareModel")   resp["Value"] = "D73AP";
+            else if (key == "SerialNumber")    resp["Value"] = "F2LCIDERBUS1";
+            else if (key == "UniqueDeviceID")  resp["Value"] = udid;
+            else if (key == "CPUArchitecture") resp["Value"] = "arm64e";
+            else                               resp["Value"] = "";
+            return wrap_plist(PlistValue(std::move(resp)));
         }
 
         return {};
     };
+}
+
+MockTcpServiceHandler MockUsbTransport::make_afc_handler() {
+    struct AfcNode {
+        bool is_dir = false;
+        std::vector<uint8_t> data;
+        uint64_t mtime_ns = 1766540000000000000ULL;
+    };
+    struct OpenFile {
+        std::string path;
+        bool writable = false;
+        size_t offset = 0;
+    };
+    struct AfcState {
+        std::mutex mu;
+        std::map<std::string, AfcNode> fs;
+        std::unordered_map<uint64_t, OpenFile> handles;
+        uint64_t next_handle = 1;
+        std::vector<uint8_t> rx_buf;
+
+        AfcState() {
+            fs["/"]                    = {true, {}};
+            fs["/DCIM"]                = {true, {}};
+            fs["/DCIM/100APPLE"]       = {true, {}};
+            fs["/Downloads"]           = {true, {}};
+            fs["/Books"]               = {true, {}};
+            fs["/Recordings"]          = {true, {}};
+
+            const std::string img1 = "\xFF\xD8\xFF\xE0" "JFIF_CIDERBUS_MOCK_PHOTO_0001_DATA";
+            fs["/DCIM/100APPLE/IMG_0001.JPG"] = {false, std::vector<uint8_t>(img1.begin(), img1.end())};
+            const std::string img2 = "\x89PNG\r\n\x1A\n" "CIDERBUS_MOCK_SCREENSHOT_0002";
+            fs["/DCIM/100APPLE/IMG_0002.PNG"] = {false, std::vector<uint8_t>(img2.begin(), img2.end())};
+            const std::string welcome = "Welcome to CiderBus v1.2.0 AFC Virtual Storage!\r\nSupports Windows XP SP3 through Windows 11.\r\n";
+            fs["/Downloads/CiderBus_Welcome.txt"] = {false, std::vector<uint8_t>(welcome.begin(), welcome.end())};
+            const std::string guide = "CiderBus Explorer Shell Namespace & AFC Guide\r\n";
+            fs["/Books/CiderBus_Guide.txt"] = {false, std::vector<uint8_t>(guide.begin(), guide.end())};
+        }
+
+        static std::string norm_path(std::string p) {
+            for (char& c : p) if (c == '\\') c = '/';
+            if (p.empty() || p[0] != '/') p.insert(p.begin(), '/');
+            while (p.size() > 1 && p.back() == '/') p.pop_back();
+            return p;
+        }
+    };
+
+    auto st = std::make_shared<AfcState>();
+
+    auto read_le64 = [](const uint8_t* p) -> uint64_t {
+        uint64_t v = 0;
+        for (int i = 0; i < 8; ++i) v |= (static_cast<uint64_t>(p[i]) << (i * 8));
+        return v;
+    };
+    auto write_le64 = [](uint8_t* p, uint64_t v) {
+        for (int i = 0; i < 8; ++i) p[i] = static_cast<uint8_t>((v >> (i * 8)) & 0xFFu);
+    };
+    auto make_pkt = [write_le64](uint64_t pkt_num, uint64_t op,
+                                 std::span<const uint8_t> hdr_extra,
+                                 std::span<const uint8_t> payload) {
+        const uint64_t this_len   = 40 + hdr_extra.size();
+        const uint64_t entire_len = this_len + payload.size();
+        std::vector<uint8_t> out(static_cast<size_t>(entire_len), 0);
+        std::memcpy(out.data(), "CFA6LPAA", 8);
+        write_le64(out.data() + 8,  entire_len);
+        write_le64(out.data() + 16, this_len);
+        write_le64(out.data() + 24, pkt_num);
+        write_le64(out.data() + 32, op);
+        if (!hdr_extra.empty()) std::memcpy(out.data() + 40, hdr_extra.data(), hdr_extra.size());
+        if (!payload.empty())   std::memcpy(out.data() + this_len, payload.data(), payload.size());
+        return out;
+    };
+    auto make_status = [make_pkt, write_le64](uint64_t pkt_num, uint64_t code) {
+        uint8_t body[8];
+        write_le64(body, code);
+        return make_pkt(pkt_num, 0x01 /* AFC_OP_STATUS */, body, {});
+    };
+
+    return [st, read_le64, write_le64, make_pkt, make_status](std::span<const uint8_t> incoming) -> std::vector<uint8_t> {
+        std::lock_guard<std::mutex> lk(st->mu);
+        st->rx_buf.insert(st->rx_buf.end(), incoming.begin(), incoming.end());
+        if (st->rx_buf.size() < 40) return {};
+        if (std::memcmp(st->rx_buf.data(), "CFA6LPAA", 8) != 0) {
+            st->rx_buf.clear();
+            return {};
+        }
+        const uint64_t entire_len = read_le64(st->rx_buf.data() + 8);
+        const uint64_t this_len   = read_le64(st->rx_buf.data() + 16);
+        const uint64_t pkt_num    = read_le64(st->rx_buf.data() + 24);
+        const uint64_t op         = read_le64(st->rx_buf.data() + 32);
+        if (entire_len < 40 || this_len < 40 || this_len > entire_len) {
+            st->rx_buf.clear();
+            return make_status(pkt_num, 7 /* INVALID_ARG */);
+        }
+        if (st->rx_buf.size() < entire_len) {
+            return {}; /* Wait for remaining TCP segments */
+        }
+
+        std::vector<uint8_t> req_storage(
+            st->rx_buf.begin(),
+            st->rx_buf.begin() + static_cast<std::ptrdiff_t>(entire_len));
+        st->rx_buf.erase(
+            st->rx_buf.begin(),
+            st->rx_buf.begin() + static_cast<std::ptrdiff_t>(entire_len));
+        std::span<const uint8_t> req(req_storage);
+
+        const uint8_t* hdr_body = req.data() + 40;
+        const size_t   hdr_len  = static_cast<size_t>(this_len - 40);
+        const uint8_t* payload  = req.data() + this_len;
+        const size_t   pay_len  = static_cast<size_t>(entire_len - this_len);
+
+        auto read_cstr = [&](size_t off = 0) -> std::string {
+            if (off >= hdr_len) return {};
+            size_t end = off;
+            while (end < hdr_len && hdr_body[end] != 0) ++end;
+            return std::string(reinterpret_cast<const char*>(hdr_body + off), end - off);
+        };
+
+        if (op == 0x03 /* READ_DIR */) {
+            std::string dir = AfcState::norm_path(read_cstr());
+            auto it = st->fs.find(dir);
+            if (it == st->fs.end() || !it->second.is_dir) {
+                return make_status(pkt_num, 8 /* OBJECT_NOT_FOUND */);
+            }
+            std::vector<uint8_t> out;
+            auto add_name = [&](const std::string& n) {
+                out.insert(out.end(), n.begin(), n.end());
+                out.push_back(0);
+            };
+            add_name(".");
+            add_name("..");
+            const std::string prefix = (dir == "/") ? "/" : (dir + "/");
+            for (const auto& [path, node] : st->fs) {
+                if (path.size() <= prefix.size()) continue;
+                if (path.compare(0, prefix.size(), prefix) != 0) continue;
+                std::string rem = path.substr(prefix.size());
+                if (rem.find('/') == std::string::npos) {
+                    add_name(rem);
+                }
+            }
+            return make_pkt(pkt_num, 0x02 /* DATA */, {}, out);
+        }
+
+        if (op == 0x0A /* GET_FILE_INFO */) {
+            std::string p = AfcState::norm_path(read_cstr());
+            auto it = st->fs.find(p);
+            if (it == st->fs.end()) {
+                return make_status(pkt_num, 8 /* OBJECT_NOT_FOUND */);
+            }
+            std::vector<uint8_t> out;
+            auto kv = [&](const std::string& k, const std::string& v) {
+                out.insert(out.end(), k.begin(), k.end()); out.push_back(0);
+                out.insert(out.end(), v.begin(), v.end()); out.push_back(0);
+            };
+            kv("st_size",   std::to_string(it->second.is_dir ? 0 : it->second.data.size()));
+            kv("st_blocks", "8");
+            kv("st_nlink",  "1");
+            kv("st_ifmt",   it->second.is_dir ? "S_IFDIR" : "S_IFREG");
+            kv("st_mtime",  std::to_string(it->second.mtime_ns));
+            return make_pkt(pkt_num, 0x02 /* DATA */, {}, out);
+        }
+
+        if (op == 0x0B /* GET_DEVINFO */) {
+            std::vector<uint8_t> out;
+            auto kv = [&](const std::string& k, const std::string& v) {
+                out.insert(out.end(), k.begin(), k.end()); out.push_back(0);
+                out.insert(out.end(), v.begin(), v.end()); out.push_back(0);
+            };
+            kv("Model",        "iPhone15,2");
+            kv("FSTotalBytes", "256000000000");
+            kv("FSFreeBytes",  "148320000000");
+            kv("FSBlockSize",  "4096");
+            return make_pkt(pkt_num, 0x02 /* DATA */, {}, out);
+        }
+
+        if (op == 0x09 /* MAKE_DIR */) {
+            std::string p = AfcState::norm_path(read_cstr());
+            st->fs[p] = {true, {}};
+            return make_status(pkt_num, 0);
+        }
+
+        if (op == 0x08 /* REMOVE_PATH */) {
+            std::string p = AfcState::norm_path(read_cstr());
+            if (!st->fs.contains(p)) return make_status(pkt_num, 8);
+            st->fs.erase(p);
+            return make_status(pkt_num, 0);
+        }
+
+        if (op == 0x18 /* RENAME_PATH */) {
+            std::string from = AfcState::norm_path(read_cstr(0));
+            size_t next_off = 0;
+            while (next_off < hdr_len && hdr_body[next_off] != 0) ++next_off;
+            std::string to = AfcState::norm_path(read_cstr(next_off + 1));
+            auto it = st->fs.find(from);
+            if (it == st->fs.end()) return make_status(pkt_num, 8);
+            st->fs[to] = std::move(it->second);
+            st->fs.erase(it);
+            return make_status(pkt_num, 0);
+        }
+
+        if (op == 0x0D /* FILE_OPEN */) {
+            if (hdr_len < 9) return make_status(pkt_num, 7);
+            uint64_t mode = read_le64(hdr_body);
+            std::string p = AfcState::norm_path(read_cstr(8));
+            bool writable = (mode >= 2);
+            if (!writable) {
+                auto it = st->fs.find(p);
+                if (it == st->fs.end() || it->second.is_dir) return make_status(pkt_num, 8);
+            } else {
+                if (mode == 3 || mode == 4 || !st->fs.contains(p)) {
+                    st->fs[p] = {false, {}};
+                }
+            }
+            uint64_t h = st->next_handle++;
+            st->handles[h] = {p, writable, 0};
+            uint8_t hbuf[8];
+            write_le64(hbuf, h);
+            return make_pkt(pkt_num, 0x0E /* FILE_OPEN_RES */, hbuf, {});
+        }
+
+        if (op == 0x0F /* READ */) {
+            if (hdr_len < 16) return make_status(pkt_num, 7);
+            uint64_t h   = read_le64(hdr_body);
+            uint64_t len = read_le64(hdr_body + 8);
+            auto hit = st->handles.find(h);
+            if (hit == st->handles.end()) return make_status(pkt_num, 7);
+            auto fit = st->fs.find(hit->second.path);
+            if (fit == st->fs.end()) return make_status(pkt_num, 8);
+            const auto& data = fit->second.data;
+            if (hit->second.offset >= data.size()) {
+                return make_pkt(pkt_num, 0x02 /* DATA */, {}, {});
+            }
+            size_t avail = std::min<size_t>(static_cast<size_t>(len), data.size() - hit->second.offset);
+            std::vector<uint8_t> chunk(
+                data.begin() + static_cast<std::ptrdiff_t>(hit->second.offset),
+                data.begin() + static_cast<std::ptrdiff_t>(hit->second.offset + avail));
+            hit->second.offset += avail;
+            return make_pkt(pkt_num, 0x02 /* DATA */, {}, chunk);
+        }
+
+        if (op == 0x10 /* WRITE */) {
+            if (hdr_len < 8) return make_status(pkt_num, 7);
+            uint64_t h = read_le64(hdr_body);
+            auto hit = st->handles.find(h);
+            if (hit == st->handles.end() || !hit->second.writable) return make_status(pkt_num, 10);
+            auto& vec = st->fs[hit->second.path].data;
+            vec.insert(vec.end(), payload, payload + pay_len);
+            hit->second.offset = vec.size();
+            uint8_t ack[8];
+            write_le64(ack, pay_len);
+            return make_pkt(pkt_num, 0x11 /* WRITE_ACK */, ack, {});
+        }
+
+        if (op == 0x14 /* FILE_CLOSE */) {
+            if (hdr_len >= 8) {
+                st->handles.erase(read_le64(hdr_body));
+            }
+            return make_status(pkt_num, 0);
+        }
+
+        return make_status(pkt_num, 1 /* OP_NOT_SUPPORTED */);
+    };
+}
+
+MockTcpServiceHandler MockUsbTransport::make_syslog_handler() {
+    auto seq = std::make_shared<std::atomic<uint32_t>>(0);
+    return [seq](std::span<const uint8_t> /*req*/) -> std::vector<uint8_t> {
+        uint32_t n = seq->fetch_add(1);
+        std::vector<std::string> lines = {
+            "Dec 24 04:50:01 CiderBus-iPhone lockdownd[54] <Notice>: Client CiderBus connected over USBMux v2 (batch " + std::to_string(n) + ")",
+            "Dec 24 04:50:01 CiderBus-iPhone SpringBoard[68] <Notice>: Display backlight active, battery=87% (charging)",
+            "Dec 24 04:50:02 CiderBus-iPhone kernel[0] <Notice>: AppleUSBDeviceMux: bulk pipe active (512B high-speed)",
+            "Dec 24 04:50:02 CiderBus-iPhone afcd[142] <Notice>: AFC service ready on /var/mobile/Media",
+        };
+        std::vector<uint8_t> out;
+        for (const auto& l : lines) {
+            out.insert(out.end(), l.begin(), l.end());
+            out.push_back('\n');
+            out.push_back('\0');
+        }
+        return out;
+    };
+}
+
+MockTcpServiceHandler MockUsbTransport::make_diagnostics_handler() {
+    auto wrap_plist = [](const PlistValue& v) {
+        std::string xml = plist_to_xml(v);
+        std::vector<uint8_t> out(4 + xml.size());
+        uint32_t n = static_cast<uint32_t>(xml.size());
+        out[0] = static_cast<uint8_t>((n >> 24) & 0xFFu);
+        out[1] = static_cast<uint8_t>((n >> 16) & 0xFFu);
+        out[2] = static_cast<uint8_t>((n >> 8) & 0xFFu);
+        out[3] = static_cast<uint8_t>(n & 0xFFu);
+        std::memcpy(out.data() + 4, xml.data(), xml.size());
+        return out;
+    };
+
+    return [wrap_plist](std::span<const uint8_t> req) -> std::vector<uint8_t> {
+        if (req.size() <= 4) return {};
+        auto parsed = plist_parse(req.subspan(4));
+        if (!parsed || !parsed->is_dict()) return {};
+        const auto* rv = parsed->find("Request");
+        if (!rv || !rv->as_string()) return {};
+        const std::string& r = *rv->as_string();
+
+        PlistDict resp;
+        resp["Status"] = "Success";
+
+        if (r == "GasGauge" || r == "IORegistry") {
+            PlistDict gg;
+            gg["CycleCount"]            = static_cast<int64_t>(142);
+            gg["DesignCapacity"]        = static_cast<int64_t>(3279);
+            gg["NominalChargeCapacity"] = static_cast<int64_t>(3180);
+            gg["CurrentCapacity"]       = static_cast<int64_t>(87);
+            gg["Voltage"]               = static_cast<int64_t>(4185);
+            gg["Temperature"]           = static_cast<int64_t>(2940); /* 29.40 C */
+            gg["IsCharging"]            = true;
+            gg["ExternalConnected"]     = true;
+            gg["FullyCharged"]          = false;
+
+            PlistDict diag;
+            diag["GasGauge"] = PlistValue(std::move(gg));
+            resp["Diagnostics"] = PlistValue(std::move(diag));
+            return wrap_plist(PlistValue(std::move(resp)));
+        }
+
+        if (r == "Restart" || r == "Shutdown" || r == "Sleep" || r == "Goodbye") {
+            return wrap_plist(PlistValue(std::move(resp)));
+        }
+
+        resp["Status"] = "UnknownRequest";
+        return wrap_plist(PlistValue(std::move(resp)));
+    };
+}
+
+MockTcpServiceHandler MockUsbTransport::make_install_proxy_handler() {
+    auto wrap_plist = [](const PlistValue& v) {
+        std::string xml = plist_to_xml(v);
+        std::vector<uint8_t> out(4 + xml.size());
+        uint32_t n = static_cast<uint32_t>(xml.size());
+        out[0] = static_cast<uint8_t>((n >> 24) & 0xFFu);
+        out[1] = static_cast<uint8_t>((n >> 16) & 0xFFu);
+        out[2] = static_cast<uint8_t>((n >> 8) & 0xFFu);
+        out[3] = static_cast<uint8_t>(n & 0xFFu);
+        std::memcpy(out.data() + 4, xml.data(), xml.size());
+        return out;
+    };
+
+    return [wrap_plist](std::span<const uint8_t> req) -> std::vector<uint8_t> {
+        if (req.size() <= 4) return {};
+        auto parsed = plist_parse(req.subspan(4));
+        if (!parsed || !parsed->is_dict()) return {};
+        const auto* cmd = parsed->find("Command");
+        if (!cmd || !cmd->as_string() || *cmd->as_string() != "Browse") return {};
+
+        std::string app_type = "Any";
+        if (auto* opts = parsed->find("ClientOptions"); opts && opts->is_dict()) {
+            if (auto* t = opts->find("ApplicationType"); t && t->as_string()) {
+                app_type = *t->as_string();
+            }
+        }
+
+        struct MockApp { const char* id; const char* name; const char* ver; const char* type; const char* path; };
+        static const MockApp kApps[] = {
+            {"com.apple.mobilesafari", "Safari",         "18.2",  "System", "/Applications/MobileSafari.app"},
+            {"com.apple.camera",       "Camera",         "18.2",  "System", "/Applications/Camera.app"},
+            {"com.apple.Preferences",  "Settings",       "18.2",  "System", "/Applications/Preferences.app"},
+            {"com.ciderbus.companion", "CiderBus Demo",  "1.2.0", "User",   "/var/containers/Bundle/Application/CIDERBUS/CiderBus.app"},
+            {"com.example.notes",      "Quick Notes",    "3.4.1", "User",   "/var/containers/Bundle/Application/NOTES/QuickNotes.app"},
+        };
+
+        PlistArray list;
+        for (const auto& a : kApps) {
+            if (app_type != "Any" && app_type != a.type) continue;
+            PlistDict item;
+            item["CFBundleIdentifier"]         = a.id;
+            item["CFBundleDisplayName"]        = a.name;
+            item["CFBundleShortVersionString"] = a.ver;
+            item["CFBundleVersion"]            = a.ver;
+            item["ApplicationType"]            = a.type;
+            item["Path"]                       = a.path;
+            list.emplace_back(std::move(item));
+        }
+
+        PlistDict batch;
+        batch["Status"]       = "BrowsingApplications";
+        batch["CurrentIndex"] = static_cast<int64_t>(0);
+        batch["CurrentAmount"] = static_cast<int64_t>(list.size());
+        batch["CurrentList"]  = PlistValue(std::move(list));
+
+        PlistDict done;
+        done["Status"] = "Complete";
+
+        auto p1 = wrap_plist(PlistValue(std::move(batch)));
+        auto p2 = wrap_plist(PlistValue(std::move(done)));
+        p1.insert(p1.end(), p2.begin(), p2.end());
+        return p1;
+    };
+}
+
+void MockUsbTransport::attach_v12_services(
+    MockDeviceConfig& cfg,
+    std::string device_name,
+    std::string product_type,
+    std::string product_version,
+    std::string udid)
+{
+    cfg.tcp_services[62078] = make_lockdownd_handler(
+        std::move(device_name), std::move(product_type), std::move(product_version), std::move(udid));
+    cfg.tcp_services[62079] = make_afc_handler();
+    cfg.tcp_services[62080] = make_syslog_handler();
+    cfg.tcp_services[62081] = make_diagnostics_handler();
+    cfg.tcp_services[62082] = make_install_proxy_handler();
+    cfg.tcp_services[22] = [](std::span<const uint8_t> req) {
+        std::string resp = "SSH-2.0-OpenSSH_CiderBusMock\r\n" +
+                           std::string(reinterpret_cast<const char*>(req.data()), req.size());
+        return std::vector<uint8_t>(resp.begin(), resp.end());
+    };
+}
+
+std::shared_ptr<MockUsbTransport> MockUsbTransport::create_demo_transport() {
+    auto mock = std::make_shared<MockUsbTransport>();
+
+    MockDeviceConfig normal;
+    normal.device_id  = 1;
+    normal.product_id = IDEVICE_PID_IOS_COMPOSITE;
+    normal.serial     = "00008110001A2B3C4D5E6F7A";
+    attach_v12_services(normal, "CiderBus Test iPhone", "iPhone15,2", "18.2", "00008110-001A2B3C4D5E6F7A");
+    mock->add_device(std::move(normal));
+
+    MockDeviceConfig rec;
+    rec.device_id  = 2;
+    rec.product_id = IDEVICE_PID_RECOVERY_V2;
+    rec.serial     = "CPID:8110 CPRV:10 CPFM:03 SCEP:01 BDID:0C ECID:001A2B3C4D5E6F7A IBFL:3C SRNM:[F2LXYZ1234]";
+    rec.recovery_env["auto-boot"]     = "false";
+    rec.recovery_env["build-version"] = "iBoot-8419.80.7";
+    mock->add_device(std::move(rec));
+
+    MockDeviceConfig dfu;
+    dfu.device_id  = 3;
+    dfu.product_id = IDEVICE_PID_DFU;
+    dfu.serial     = "CPID:8110 CPRV:10 CPFM:03 SCEP:01 BDID:0C ECID:001A2B3C4D5E6F7A IBFL:3C SRTG:[iBoot-6338.0.0.200.19]";
+    mock->add_device(std::move(dfu));
+
+    return mock;
 }
 
 std::shared_ptr<MockDeviceTelemetry> MockUsbTransport::telemetry(uint32_t device_id) const {

@@ -50,10 +50,10 @@ x86_64-w64-mingw32-gcc -std=c11 -O2 -Wall -Wextra -Werror \
 cp driver/windows/wdm/usbaapl_oss.inf driver/windows/wdm/usbaapl_oss_xp.inf dist/win-x86/driver/
 cp driver/windows/wdm/usbaapl_oss.inf driver/windows/wdm/usbaapl_oss_xp.inf dist/win-x64/driver/
 
-echo "==> [5/6] Staging user-space binaries (GUI + CLI + DLL) & Authenticode test-signing..."
-cp build-win-x86/CiderBusGUI.exe build-win-x86/idevice-usbmuxd.exe build-win-x86/idevice_driver.dll dist/win-x86/bin/
+echo "==> [5/6] Staging user-space binaries (GUI + Explorer Shell DLL + CLI + DLL) & Authenticode test-signing..."
+cp build-win-x86/CiderBusGUI.exe build-win-x86/CiderBusShell.dll build-win-x86/idevice-usbmuxd.exe build-win-x86/idevice_driver.dll dist/win-x86/bin/
 cp build-win-x86/libidevice_driver.a build-win-x86/libidevice_driver.dll.a dist/win-x86/lib/
-cp build-win-x64/CiderBusGUI.exe build-win-x64/idevice-usbmuxd.exe build-win-x64/idevice_driver.dll dist/win-x64/bin/
+cp build-win-x64/CiderBusGUI.exe build-win-x64/CiderBusShell.dll build-win-x64/idevice-usbmuxd.exe build-win-x64/idevice_driver.dll dist/win-x64/bin/
 cp build-win-x64/libidevice_driver.a build-win-x64/libidevice_driver.dll.a dist/win-x64/lib/
 
 sign_pe() {
@@ -63,7 +63,7 @@ sign_pe() {
         -certs dist/certs/usbaapl_oss_test.pem \
         -key   dist/certs/usbaapl_oss_test.key \
         -h sha256 \
-        -n "CiderBus v1.1.1 - Apple Mobile Device USB Driver (Windows XP+)" \
+        -n "CiderBus v1.2.0 - Apple Mobile Device USB Driver & Explorer Shell (Windows XP+)" \
         -in "$target" -out "$tmp" >/dev/null
     mv "$tmp" "$target"
 }
@@ -83,24 +83,26 @@ if command -v openssl >/dev/null && command -v osslsigncode >/dev/null; then
     sign_pe dist/win-x64/driver/usbaapl_oss.sys
     sign_pe dist/win-x86/bin/idevice_driver.dll
     sign_pe dist/win-x64/bin/idevice_driver.dll
+    sign_pe dist/win-x86/bin/CiderBusShell.dll
+    sign_pe dist/win-x64/bin/CiderBusShell.dll
     sign_pe dist/win-x86/bin/idevice-usbmuxd.exe
     sign_pe dist/win-x64/bin/idevice-usbmuxd.exe
     sign_pe dist/win-x86/bin/CiderBusGUI.exe
     sign_pe dist/win-x64/bin/CiderBusGUI.exe
 fi
 
-echo "==> [6/6] Building CiderBus v1.1.1 Inno Setup installers (XP 5.6.1 & Modern 6.x)..."
+echo "==> [6/6] Building CiderBus v1.2.0 Inno Setup installers (XP 5.6.1 & Modern 6.x)..."
 if [[ -n "${ISCC_XP_CMD:-}" ]]; then
     $ISCC_XP_CMD /Q installer/idevice_driver_xp.iss
     if command -v osslsigncode >/dev/null && [[ -f dist/certs/usbaapl_oss_test.key ]]; then
-        sign_pe dist/installer/CiderBus-1.1.1-xp-x86-x64-setup.exe
+        sign_pe dist/installer/CiderBus-1.2.0-xp-x86-x64-setup.exe
     fi
 fi
 if [[ -n "${ISCC_CMD:-}" ]]; then
     $ISCC_CMD /Q installer/idevice_driver.iss
     if command -v osslsigncode >/dev/null && [[ -f dist/certs/usbaapl_oss_test.key ]]; then
-        sign_pe dist/installer/CiderBus-1.1.1-x86-x64-setup.exe
+        sign_pe dist/installer/CiderBus-1.2.0-x86-x64-setup.exe
     fi
 fi
 
-echo "Done. All CiderBus v1.1.1 XP-compatible x86/x64 binaries, GUI, WDM .sys drivers, and installers staged under $ROOT_DIR/dist/"
+echo "Done. All CiderBus v1.2.0 XP-compatible x86/x64 binaries, GUI, Explorer Shell DLL, WDM .sys drivers, and installers staged under $ROOT_DIR/dist/"

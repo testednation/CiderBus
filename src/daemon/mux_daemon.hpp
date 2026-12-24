@@ -71,6 +71,9 @@ public:
     bool enable_pcap(const std::string& pcap_path);
     void disable_pcap();
 
+    /** Optional directory on disk for persisting pairing records (<PairRecordID>.plist). */
+    void set_pair_store_dir(const std::string& dir_path);
+
     /**
      * Starts listening on loopback TCP (host_port == 0 picks an ephemeral port).
      * Returns true on success; bound_port() returns the actual listening port.
@@ -112,6 +115,10 @@ private:
     static std::string build_attached_plist(const DeviceDescriptor& d);
     static std::string build_detached_plist(uint32_t device_id);
 
+    bool read_pair_record(const std::string& pair_id, std::vector<uint8_t>& out_data);
+    bool save_pair_record(const std::string& pair_id, const std::vector<uint8_t>& data);
+    bool delete_pair_record(const std::string& pair_id);
+
     std::shared_ptr<DriverContext> ctx_;
     std::unique_ptr<HotplugMonitor> hotplug_;
     std::shared_ptr<PcapWriter> pcap_;
@@ -129,6 +136,10 @@ private:
 
     std::mutex listeners_mu_;
     std::vector<ListenerClient> listeners_;
+
+    std::mutex pair_mu_;
+    std::string pair_store_dir_;
+    std::unordered_map<std::string, std::vector<uint8_t>> pair_records_;
 
     mutable std::mutex      workers_mu_;
     std::condition_variable workers_cv_;
