@@ -141,6 +141,8 @@ private:
     std::deque<uint8_t> rx_buffer_;
 };
 
+class PcapWriter;
+
 /**
  * Manages the USB-level USBMux v1/v2 session for a single connected iDevice.
  */
@@ -158,6 +160,8 @@ public:
     const DeviceDescriptor& descriptor() const noexcept { return usb_->descriptor(); }
     uint32_t protocol_version() const noexcept { return proto_version_.load(); }
     bool is_alive() const noexcept { return running_.load(); }
+
+    void set_pcap_writer(std::shared_ptr<PcapWriter> pcap);
 
     std::shared_ptr<MuxConnection> connect(
         uint16_t device_port,
@@ -193,6 +197,8 @@ private:
     std::atomic<uint16_t> usb_rx_seq_{0};
 
     std::mutex tx_mu_;
+    std::mutex pcap_mu_;
+    std::shared_ptr<PcapWriter> pcap_;
 
     std::mutex handshake_mu_;
     std::condition_variable handshake_cv_;

@@ -4,6 +4,7 @@
  */
 
 #include "usbmux_usb.hpp"
+#include "pcap_writer.hpp"
 
 #include <algorithm>
 #include <chrono>
@@ -584,11 +585,20 @@ idevice_status_t MuxSession::send_usb_mux_packet(
     return usb_->bulk_write(wire, sent, 5000, true);
 }
 
+void MuxSession::set_pcap_writer(std::shared_ptr<PcapWriter> pcap) {
+    std::lock_guard<std::mutex> lk(pcap_mu_);
+    pcap_ = std::move(pcap);
+}
+
 idevice_status_t MuxSession::send_tcp_packet(
     const mux_wire::TcpHeader& tcp,
     std::span<const uint8_t> payload)
 {
     auto seg = mux_wire::encode_tcp_segment(tcp, payload);
+    {
+        std::lock_guard<std::mutex> lk(pcap_mu_);
+        if (pcap_) pcap_->write_tcp_segment(true, seg);
+    }
     return send_usb_mux_packet(mux_wire::PROTO_TCP, seg, false);
 }
 
@@ -672,6 +682,10 @@ void MuxSession::handle_incoming_packet(std::span<const uint8_t> packet) {
                 }
             }
         } else if (hdr.protocol == mux_wire::PROTO_TCP) {
+            {
+                std::lock_guard<std::mutex> lk(pcap_mu_);
+                if (pcap_) pcap_->write_tcp_segment(false, payload);
+            }
             mux_wire::TcpHeader tcp{};
             if (mux_wire::decode_tcp_header(payload, tcp)) {
                 const size_t tcp_hdr_bytes = static_cast<size_t>((tcp.off >> 4) & 0x0Fu) * 4u;

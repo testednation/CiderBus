@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(idevice_driver VERSION 1.0.0 LANGUAGES C CXX)
+project(ciderbus VERSION 1.1.0 LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -26,11 +26,15 @@ endif()
 
 # Windows XP SP3 (5.01 x86) / Windows XP x64 (5.02 x64) PE subsystem flags for MinGW
 set(IDEVICE_WINXP_EXE_FLAGS "")
+set(IDEVICE_WINXP_GUI_FLAGS "")
 set(IDEVICE_WINXP_DLL_FLAGS "")
 if(MINGW)
     if(CMAKE_SIZEOF_VOID_P EQUAL 4)
         set(IDEVICE_WINXP_EXE_FLAGS
             -static -Wl,--subsystem,console:5.01
+            -Wl,--major-os-version,5 -Wl,--minor-os-version,1)
+        set(IDEVICE_WINXP_GUI_FLAGS
+            -static -Wl,--subsystem,windows:5.01
             -Wl,--major-os-version,5 -Wl,--minor-os-version,1)
         set(IDEVICE_WINXP_DLL_FLAGS
             -static
@@ -39,6 +43,9 @@ if(MINGW)
     else()
         set(IDEVICE_WINXP_EXE_FLAGS
             -static -Wl,--subsystem,console:5.02
+            -Wl,--major-os-version,5 -Wl,--minor-os-version,2)
+        set(IDEVICE_WINXP_GUI_FLAGS
+            -static -Wl,--subsystem,windows:5.02
             -Wl,--major-os-version,5 -Wl,--minor-os-version,2)
         set(IDEVICE_WINXP_DLL_FLAGS
             -static
@@ -54,8 +61,12 @@ set(IDEVICE_CORE_SOURCES
     src/transport/win_ioctl_transport.cpp
     src/transport/mock_transport.cpp
     src/protocol/usbmux_usb.cpp
+    src/protocol/pcap_writer.cpp
+    src/protocol/lockdown.cpp
     src/protocol/recovery.cpp
     src/protocol/dfu.cpp
+    src/daemon/hotplug.cpp
+    src/daemon/port_proxy.cpp
     src/daemon/mux_daemon.cpp
     src/api/idevice_driver.cpp
     src/api/idevice_c_api.cpp
@@ -128,6 +139,7 @@ if(IDEVICE_BUILD_SHARED)
     endif()
 endif()
 
+# CLI / Daemon / Windows SCM Service
 if(MINGW)
     add_executable(idevice-usbmuxd src/daemon/main.cpp $<TARGET_OBJECTS:idevice_winxp_compat>)
 else()
@@ -140,6 +152,24 @@ if(WIN32)
 endif()
 if(MINGW)
     target_link_options(idevice-usbmuxd PRIVATE ${IDEVICE_WINXP_EXE_FLAGS})
+endif()
+
+# Native Windows XP SP3 - Windows 11 Win32 GUI & System Tray Application
+if(WIN32)
+    if(MINGW)
+        add_executable(CiderBusGUI WIN32 src/gui/ciderbus_gui.cpp $<TARGET_OBJECTS:idevice_winxp_compat>)
+        target_link_options(CiderBusGUI PRIVATE ${IDEVICE_WINXP_GUI_FLAGS})
+    else()
+        add_executable(CiderBusGUI WIN32 src/gui/ciderbus_gui.cpp)
+    endif()
+    target_include_directories(CiderBusGUI PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+    target_compile_definitions(CiderBusGUI PRIVATE _WIN32_WINNT=0x0501 WINVER=0x0501)
+    target_link_libraries(CiderBusGUI PRIVATE
+        idevice_driver comctl32 comdlg32 shell32 user32 gdi32 advapi32 ws2_32
+    )
+    if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
+        target_compile_options(CiderBusGUI PRIVATE -Wall -Wextra)
+    endif()
 endif()
 
 if(IDEVICE_BUILD_TESTS)
@@ -169,6 +199,7 @@ if(IDEVICE_BUILD_TESTS)
     idevice_add_test(test_usbmux_usb         tests/test_usbmux_usb.cpp)
     idevice_add_test(test_recovery_dfu       tests/test_recovery_dfu.cpp)
     idevice_add_test(test_daemon_and_c_api   tests/test_daemon_and_c_api.cpp)
+    idevice_add_test(test_v11_features       tests/test_v11_features.cpp)
 
     # Pure C11 ABI & header compatibility test
     if(MINGW)

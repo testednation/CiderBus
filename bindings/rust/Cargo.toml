@@ -1,0 +1,10 @@
+[package]
+name = "ciderbus"
+version = "1.1.0"
+edition = "2021"
+description = "Safe Rust bindings to the CiderBus C11 Apple Mobile Device USB Driver ABI"
+license = "MIT"
+
+[lib]
+name = "ciderbus"
+path = "src/lib.rs"

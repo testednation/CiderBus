@@ -1,15 +1,18 @@
 /**
  * @file main.cpp
- * @brief Command-line utility, USBMux daemon, and Windows SCM service (`idevice-usbmuxd`).
+ * @brief CiderBus CLI, USBMux daemon, Lockdown client, Port Forwarder (iproxy),
+ *        Recovery/DFU tool, Hotplug watcher, and Windows SCM service.
  */
 
 #include <atomic>
 #include <csignal>
 #include <cstring>
+#include <fstream>
 #include <iomanip>
 #include <iostream>
 #include <string>
 #include <thread>
+#include <vector>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -17,8 +20,12 @@
 #endif
 
 #include "idevice/idevice_driver.hpp"
+#include "hotplug.hpp"
 #include "mux_daemon.hpp"
+#include "port_proxy.hpp"
 #include "../protocol/dfu.hpp"
+#include "../protocol/lockdown.hpp"
+#include "../protocol/pcap_writer.hpp"
 #include "../protocol/recovery.hpp"
 #include "../transport/mock_transport.hpp"
 
@@ -32,7 +39,7 @@ void signal_handler(int) {
 
 #ifdef _WIN32
 constexpr const char* kServiceName        = "AppleMobileDeviceOSS";
-constexpr const char* kServiceDisplayName = "Apple Mobile Device OSS Service (USBMux)";
+constexpr const char* kServiceDisplayName = "CiderBus Apple Mobile Device Service (USBMux)";
 
 SERVICE_STATUS        g_svc_status{};
 SERVICE_STATUS_HANDLE g_svc_status_handle = nullptr;
@@ -143,20 +150,41 @@ int uninstall_windows_service() {
 }
 #endif
 
+bool read_file_bytes(const std::string& path, std::vector<uint8_t>& out) {
+    std::ifstream ifs(path, std::ios::binary | std::ios::ate);
+    if (!ifs.is_open()) return false;
+    auto sz = ifs.tellg();
+    if (sz <= 0) return false;
+    out.resize(static_cast<size_t>(sz));
+    ifs.seekg(0);
+    return static_cast<bool>(ifs.read(reinterpret_cast<char*>(out.data()), sz));
+}
+
 void print_usage(const char* prog) {
     std::cout
-        << "Usage: " << prog << " [options] <command>\n\n"
-        << "Options:\n"
-        << "  --mock                 Use built-in simulated iDevices (Normal, Recovery, DFU)\n\n"
+        << "CiderBus v1.1.0 — Apple Mobile Device USB Driver & USBMux CLI\n\n"
+        << "Usage: " << prog << " [options] <command> [args...]\n\n"
+        << "Global Options:\n"
+        << "  --mock                        Use built-in simulated Normal/Recovery/DFU devices\n"
+        << "  --pcap <file.pcap>            Capture USBMux TCP-over-USB traffic to Wireshark .pcap\n\n"
         << "Commands:\n"
-        << "  list                   Enumerate connected Apple Mobile Devices\n"
-        << "  daemon [port]          Run usbmuxd-compatible TCP daemon (default port: 27015)\n"
-        << "  recovery <id> <cmd>    Send an iBoot command to a Recovery-mode device\n"
-        << "  dfu-status <id>        Query USB DFU status/state of a DFU-mode device\n"
+        << "  list                          Enumerate connected Apple Mobile Devices\n"
+        << "  watch                         Watch live USB hotplug attach/detach events\n"
+        << "  info <id>                     Query Lockdown device info (model, iOS version, UDID)\n"
+        << "  proxy <id> <lport>:<dport>    Forward local TCP port to iDevice port (iproxy)\n"
+        << "  daemon [port]                 Run usbmuxd-compatible TCP server (default: 27015)\n"
+        << "  enter-recovery <id>           Reboot Normal-mode device into Recovery mode\n"
+        << "  exit-recovery <id>            Set auto-boot=true, saveenv, and reboot Recovery device\n"
+        << "  recovery <id> <cmd>           Send an iBoot command to a Recovery-mode device\n"
+        << "  recovery-getenv <id> <var>    Query an iBoot environment variable\n"
+        << "  recovery-upload <id> <file>   Upload an image file to Recovery mode over Bulk OUT\n"
+        << "  dfu-status <id>               Query USB DFU status & state\n"
+        << "  dfu-send <id> <file>          Upload an image file over USB DFU 1.1 (2048B blocks)\n"
+        << "  dfu-abort <id>                Send DFU_ABORT to a DFU-mode device\n"
 #ifdef _WIN32
-        << "  service                Run under Windows Service Control Manager (SCM)\n"
-        << "  install-service        Register AppleMobileDeviceOSS Windows Service\n"
-        << "  uninstall-service      Stop & remove AppleMobileDeviceOSS Windows Service\n"
+        << "  service                       Run under Windows Service Control Manager (SCM)\n"
+        << "  install-service               Register AppleMobileDeviceOSS Windows Service\n"
+        << "  uninstall-service             Stop & remove AppleMobileDeviceOSS Windows Service\n"
 #endif
         ;
 }
@@ -171,8 +199,14 @@ std::shared_ptr<idevice::DriverContext> make_context(bool use_mock) {
     normal.device_id  = 1;
     normal.product_id = IDEVICE_PID_IOS_COMPOSITE;
     normal.serial     = "00008110001A2B3C4D5E6F7A";
-    normal.tcp_services[62078] = [](std::span<const uint8_t> req) {
-        std::string resp = "lockdownd-ack:" + std::string(reinterpret_cast<const char*>(req.data()), req.size());
+    normal.tcp_services[idevice::LOCKDOWN_PORT] = idevice::MockUsbTransport::make_lockdownd_handler(
+        "CiderBus Test iPhone",
+        "iPhone15,2",
+        "18.2",
+        "00008110-001A2B3C4D5E6F7A");
+    normal.tcp_services[22] = [](std::span<const uint8_t> req) {
+        std::string resp = "SSH-2.0-OpenSSH_CiderBusMock\r\n" +
+                           std::string(reinterpret_cast<const char*>(req.data()), req.size());
         return std::vector<uint8_t>(resp.begin(), resp.end());
     };
     mock->add_device(std::move(normal));
@@ -198,12 +232,17 @@ std::shared_ptr<idevice::DriverContext> make_context(bool use_mock) {
 
 int main(int argc, char** argv) {
     bool use_mock = false;
+    std::string pcap_path;
     int argi = 1;
 
     while (argi < argc && std::string_view(argv[argi]).starts_with("--")) {
-        if (std::string_view(argv[argi]) == "--mock") {
+        std::string_view opt = argv[argi];
+        if (opt == "--mock") {
             use_mock = true;
             ++argi;
+        } else if (opt == "--pcap" && argi + 1 < argc) {
+            pcap_path = argv[argi + 1];
+            argi += 2;
         } else {
             print_usage(argv[0]);
             return 1;
@@ -235,6 +274,18 @@ int main(int argc, char** argv) {
 
     auto ctx = make_context(use_mock);
 
+    auto attach_pcap = [&](const std::shared_ptr<idevice::MuxSession>& sess) {
+        if (!pcap_path.empty() && sess) {
+            auto w = std::make_shared<idevice::PcapWriter>();
+            if (w->open(pcap_path)) {
+                sess->set_pcap_writer(std::move(w));
+                std::cout << "Capturing USBMux packets to " << pcap_path << "\n";
+            } else {
+                std::cerr << "Warning: failed to open PCAP file " << pcap_path << "\n";
+            }
+        }
+    };
+
     if (cmd == "list") {
         auto devs = ctx->enumerate();
         std::cout << "Transport: " << ctx->transport()->name()
@@ -245,14 +296,119 @@ int main(int argc, char** argv) {
                       << " PID=0x" << std::setw(4) << d.product_id << std::dec
                       << " Mode=" << idevice_mode_str(d.mode)
                       << " Serial=\"" << d.serial << "\"";
-            if (!d.meta.udid.empty()) {
-                std::cout << " UDID=" << d.meta.udid;
-            }
-            if (d.meta.ecid) {
-                std::cout << " ECID=0x" << std::hex << *d.meta.ecid << std::dec;
-            }
+            if (!d.meta.udid.empty()) std::cout << " UDID=" << d.meta.udid;
+            if (d.meta.ecid) std::cout << " ECID=0x" << std::hex << *d.meta.ecid << std::dec;
             std::cout << "\n";
         }
+        return 0;
+    }
+
+    if (cmd == "watch") {
+        std::signal(SIGINT, signal_handler);
+        std::signal(SIGTERM, signal_handler);
+        idevice::HotplugMonitor mon(ctx);
+        std::cout << "Watching Apple USB devices (Ctrl+C to stop)...\n";
+        mon.start(
+            [](const idevice::DeviceDescriptor& d) {
+                std::cout << "[ATTACH] id=" << d.device_id
+                          << " mode=" << idevice_mode_str(d.mode)
+                          << " serial=\"" << d.serial << "\"\n";
+            },
+            [](uint32_t id) {
+                std::cout << "[DETACH] id=" << id << "\n";
+            },
+            250);
+        while (!g_stop.load()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        mon.stop();
+        return 0;
+    }
+
+    if (cmd == "info" && argi < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi]));
+        idevice_status_t st = IDEVICE_OK;
+        auto sess = ctx->open_mux(id, &st);
+        if (!sess) {
+            std::cerr << "open_mux(" << id << ") failed: " << idevice_status_str(st) << "\n";
+            return 1;
+        }
+        attach_pcap(sess);
+        auto ld = idevice::LockdownClient::connect(sess, 5000, &st);
+        if (!ld) {
+            std::cerr << "lockdownd connect failed: " << idevice_status_str(st) << "\n";
+            return 1;
+        }
+        idevice::LockdownDeviceInfo info{};
+        st = ld->get_device_info(info);
+        if (st != IDEVICE_OK) {
+            std::cerr << "lockdownd get_device_info failed: " << idevice_status_str(st) << "\n";
+            return 1;
+        }
+        std::cout << "DeviceName:      " << info.device_name << "\n"
+                  << "ProductType:     " << info.product_type << "\n"
+                  << "ProductVersion:  " << info.product_version << "\n"
+                  << "BuildVersion:    " << info.build_version << "\n"
+                  << "HardwareModel:   " << info.hardware_model << "\n"
+                  << "SerialNumber:    " << info.serial_number << "\n"
+                  << "UniqueDeviceID:  " << info.udid << "\n"
+                  << "CPUArchitecture: " << info.cpu_architecture << "\n"
+                  << "USBMuxProtocol:  v" << sess->protocol_version() << "\n";
+        return 0;
+    }
+
+    if (cmd == "enter-recovery" && argi < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi]));
+        idevice_status_t st = IDEVICE_OK;
+        auto sess = ctx->open_mux(id, &st);
+        if (!sess) {
+            std::cerr << "open_mux failed: " << idevice_status_str(st) << "\n";
+            return 1;
+        }
+        attach_pcap(sess);
+        auto ld = idevice::LockdownClient::connect(sess, 5000, &st);
+        if (!ld) {
+            std::cerr << "lockdownd connect failed: " << idevice_status_str(st) << "\n";
+            return 1;
+        }
+        st = ld->enter_recovery();
+        std::cout << "EnterRecovery -> " << idevice_status_str(st) << "\n";
+        return st == IDEVICE_OK ? 0 : 1;
+    }
+
+    if (cmd == "proxy" && argi + 1 < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi]));
+        std::string spec = argv[argi + 1];
+        size_t colon = spec.find(':');
+        if (colon == std::string::npos) {
+            std::cerr << "Expected <local_port>:<device_port> (e.g. 2222:22)\n";
+            return 1;
+        }
+        uint16_t lport = static_cast<uint16_t>(std::stoul(spec.substr(0, colon)));
+        uint16_t dport = static_cast<uint16_t>(std::stoul(spec.substr(colon + 1)));
+
+        idevice_status_t st = IDEVICE_OK;
+        auto sess = ctx->open_mux(id, &st);
+        if (!sess) {
+            std::cerr << "open_mux failed: " << idevice_status_str(st) << "\n";
+            return 1;
+        }
+        attach_pcap(sess);
+
+        std::signal(SIGINT, signal_handler);
+        std::signal(SIGTERM, signal_handler);
+
+        idevice::PortProxy proxy(sess, dport);
+        if (!proxy.start(lport)) {
+            std::cerr << "Failed to bind local TCP port " << lport << "\n";
+            return 1;
+        }
+        std::cout << "Forwarding 127.0.0.1:" << proxy.local_port()
+                  << " -> device[" << id << "]:" << dport << " (Ctrl+C to stop)\n";
+        while (!g_stop.load()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        proxy.stop();
         return 0;
     }
 
@@ -265,12 +421,19 @@ int main(int argc, char** argv) {
         std::signal(SIGTERM, signal_handler);
 
         idevice::MuxDaemon daemon(ctx);
+        if (!pcap_path.empty()) {
+            if (daemon.enable_pcap(pcap_path)) {
+                std::cout << "PCAP capture enabled: " << pcap_path << "\n";
+            } else {
+                std::cerr << "Failed to open PCAP file: " << pcap_path << "\n";
+            }
+        }
         if (!daemon.start_tcp(port)) {
             std::cerr << "Failed to bind TCP port " << port << "\n";
             return 1;
         }
         daemon.scan_devices();
-        std::cout << "idevice-usbmuxd listening on 127.0.0.1:" << daemon.bound_port()
+        std::cout << "CiderBus usbmuxd listening on 127.0.0.1:" << daemon.bound_port()
                   << " (transport=" << ctx->transport()->name() << ")\n";
         while (!g_stop.load()) {
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
@@ -279,17 +442,69 @@ int main(int argc, char** argv) {
         return 0;
     }
 
+    if (cmd == "exit-recovery" && argi < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi]));
+        idevice_status_t st = IDEVICE_OK;
+        auto rec = ctx->open_recovery(id, &st);
+        if (!rec) {
+            std::cerr << "open_recovery failed: " << idevice_status_str(st) << "\n";
+            return 1;
+        }
+        st = rec->exit_recovery();
+        std::cout << "exit_recovery -> " << idevice_status_str(st) << "\n";
+        return st == IDEVICE_OK ? 0 : 1;
+    }
+
     if (cmd == "recovery" && argi + 1 < argc) {
         uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi]));
         std::string rcmd = argv[argi + 1];
         idevice_status_t st = IDEVICE_OK;
         auto rec = ctx->open_recovery(id, &st);
         if (!rec) {
-            std::cerr << "Failed to open recovery device " << id << ": " << idevice_status_str(st) << "\n";
+            std::cerr << "open_recovery failed: " << idevice_status_str(st) << "\n";
             return 1;
         }
         st = rec->send_command(rcmd);
         std::cout << "send_command(\"" << rcmd << "\") -> " << idevice_status_str(st) << "\n";
+        return st == IDEVICE_OK ? 0 : 1;
+    }
+
+    if (cmd == "recovery-getenv" && argi + 1 < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi]));
+        std::string var = argv[argi + 1];
+        idevice_status_t st = IDEVICE_OK;
+        auto rec = ctx->open_recovery(id, &st);
+        if (!rec) {
+            std::cerr << "open_recovery failed: " << idevice_status_str(st) << "\n";
+            return 1;
+        }
+        std::string val;
+        st = rec->getenv(var, val);
+        if (st != IDEVICE_OK) {
+            std::cerr << "getenv failed: " << idevice_status_str(st) << "\n";
+            return 1;
+        }
+        std::cout << var << "=" << val << "\n";
+        return 0;
+    }
+
+    if (cmd == "recovery-upload" && argi + 1 < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi]));
+        std::vector<uint8_t> data;
+        if (!read_file_bytes(argv[argi + 1], data)) {
+            std::cerr << "Failed to read file: " << argv[argi + 1] << "\n";
+            return 1;
+        }
+        idevice_status_t st = IDEVICE_OK;
+        auto rec = ctx->open_recovery(id, &st);
+        if (!rec) {
+            std::cerr << "open_recovery failed: " << idevice_status_str(st) << "\n";
+            return 1;
+        }
+        st = rec->send_buffer(data, [](size_t sent, size_t total) {
+            std::cout << "\rUploading: " << sent << "/" << total << " bytes" << std::flush;
+        });
+        std::cout << "\nrecovery-upload -> " << idevice_status_str(st) << "\n";
         return st == IDEVICE_OK ? 0 : 1;
     }
 
@@ -298,7 +513,7 @@ int main(int argc, char** argv) {
         idevice_status_t st = IDEVICE_OK;
         auto dfu = ctx->open_dfu(id, &st);
         if (!dfu) {
-            std::cerr << "Failed to open DFU device " << id << ": " << idevice_status_str(st) << "\n";
+            std::cerr << "open_dfu failed: " << idevice_status_str(st) << "\n";
             return 1;
         }
         idevice::DfuStatus ds{};
@@ -311,6 +526,39 @@ int main(int argc, char** argv) {
                   << " state=" << static_cast<int>(ds.state)
                   << " poll_timeout=" << ds.poll_timeout_ms << "ms\n";
         return 0;
+    }
+
+    if (cmd == "dfu-send" && argi + 1 < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi]));
+        std::vector<uint8_t> data;
+        if (!read_file_bytes(argv[argi + 1], data)) {
+            std::cerr << "Failed to read file: " << argv[argi + 1] << "\n";
+            return 1;
+        }
+        idevice_status_t st = IDEVICE_OK;
+        auto dfu = ctx->open_dfu(id, &st);
+        if (!dfu) {
+            std::cerr << "open_dfu failed: " << idevice_status_str(st) << "\n";
+            return 1;
+        }
+        st = dfu->send_image(data, [](size_t sent, size_t total) {
+            std::cout << "\rDFU Upload: " << sent << "/" << total << " bytes" << std::flush;
+        });
+        std::cout << "\ndfu-send -> " << idevice_status_str(st) << "\n";
+        return st == IDEVICE_OK ? 0 : 1;
+    }
+
+    if (cmd == "dfu-abort" && argi < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi]));
+        idevice_status_t st = IDEVICE_OK;
+        auto dfu = ctx->open_dfu(id, &st);
+        if (!dfu) {
+            std::cerr << "open_dfu failed: " << idevice_status_str(st) << "\n";
+            return 1;
+        }
+        st = dfu->abort();
+        std::cout << "dfu-abort -> " << idevice_status_str(st) << "\n";
+        return st == IDEVICE_OK ? 0 : 1;
     }
 
     print_usage(argv[0]);

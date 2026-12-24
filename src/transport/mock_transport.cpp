@@ -433,6 +433,81 @@ void MockUsbTransport::add_device(MockDeviceConfig cfg) {
     devices_[e.cfg.device_id] = std::move(e);
 }
 
+void MockUsbTransport::remove_device(uint32_t device_id) {
+    std::lock_guard<std::mutex> lk(mu_);
+    devices_.erase(device_id);
+}
+
+MockTcpServiceHandler MockUsbTransport::make_lockdownd_handler(
+    std::string device_name,
+    std::string product_type,
+    std::string product_version,
+    std::string udid,
+    std::function<void()> on_enter_recovery)
+{
+    auto wrap_plist = [](const std::string& xml) {
+        std::vector<uint8_t> out(4 + xml.size());
+        uint32_t n = static_cast<uint32_t>(xml.size());
+        out[0] = static_cast<uint8_t>((n >> 24) & 0xFFu);
+        out[1] = static_cast<uint8_t>((n >> 16) & 0xFFu);
+        out[2] = static_cast<uint8_t>((n >> 8) & 0xFFu);
+        out[3] = static_cast<uint8_t>(n & 0xFFu);
+        std::memcpy(out.data() + 4, xml.data(), xml.size());
+        return out;
+    };
+
+    return [device_name = std::move(device_name),
+            product_type = std::move(product_type),
+            product_version = std::move(product_version),
+            udid = std::move(udid),
+            on_enter_recovery = std::move(on_enter_recovery),
+            wrap_plist](std::span<const uint8_t> req) -> std::vector<uint8_t> {
+        if (req.size() <= 4) return {};
+        std::string xml(reinterpret_cast<const char*>(req.data() + 4), req.size() - 4);
+
+        if (xml.find("<string>QueryType</string>") != std::string::npos) {
+            return wrap_plist(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                "<plist version=\"1.0\"><dict>"
+                "<key>Request</key><string>QueryType</string>"
+                "<key>Type</key><string>com.apple.mobile.lockdown</string>"
+                "</dict></plist>");
+        }
+
+        if (xml.find("<string>EnterRecovery</string>") != std::string::npos) {
+            if (on_enter_recovery) on_enter_recovery();
+            return wrap_plist(
+                "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                "<plist version=\"1.0\"><dict>"
+                "<key>Request</key><string>EnterRecovery</string>"
+                "</dict></plist>");
+        }
+
+        if (xml.find("<string>GetValue</string>") != std::string::npos) {
+            auto kv = [&](const std::string& key, const std::string& val) {
+                return wrap_plist(
+                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
+                    "<plist version=\"1.0\"><dict>"
+                    "<key>Key</key><string>" + key + "</string>"
+                    "<key>Request</key><string>GetValue</string>"
+                    "<key>Value</key><string>" + val + "</string>"
+                    "</dict></plist>");
+            };
+            if (xml.find("<string>DeviceName</string>") != std::string::npos)      return kv("DeviceName", device_name);
+            if (xml.find("<string>ProductType</string>") != std::string::npos)     return kv("ProductType", product_type);
+            if (xml.find("<string>ProductVersion</string>") != std::string::npos)  return kv("ProductVersion", product_version);
+            if (xml.find("<string>BuildVersion</string>") != std::string::npos)    return kv("BuildVersion", "22C150");
+            if (xml.find("<string>HardwareModel</string>") != std::string::npos)   return kv("HardwareModel", "D73AP");
+            if (xml.find("<string>SerialNumber</string>") != std::string::npos)    return kv("SerialNumber", "F2LCIDERBUS1");
+            if (xml.find("<string>UniqueDeviceID</string>") != std::string::npos)  return kv("UniqueDeviceID", udid);
+            if (xml.find("<string>CPUArchitecture</string>") != std::string::npos) return kv("CPUArchitecture", "arm64e");
+            return kv("Unknown", "");
+        }
+
+        return {};
+    };
+}
+
 std::shared_ptr<MockDeviceTelemetry> MockUsbTransport::telemetry(uint32_t device_id) const {
     std::lock_guard<std::mutex> lk(mu_);
     auto it = devices_.find(device_id);

@@ -1,0 +1,80 @@
+name: CiderBus CI (Linux + Windows XP/x86/x64)
+
+on:
+  push:
+    branches: [ main ]
+  pull_request:
+    branches: [ main ]
+
+jobs:
+  linux-native:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake ninja-build pkg-config libusb-1.0-0-dev
+
+      - name: Build & Test (Release)
+        run: |
+          cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release
+          cmake --build build
+          ctest --test-dir build --output-on-failure
+
+      - name: Build & Test (ASan + UBSan)
+        run: |
+          cmake -S . -B build-asan -G Ninja -DCMAKE_BUILD_TYPE=Debug \
+            -DCMAKE_CXX_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer" \
+            -DCMAKE_C_FLAGS="-fsanitize=address,undefined -fno-omit-frame-pointer"
+          cmake --build build-asan
+          ctest --test-dir build-asan --output-on-failure
+
+      - name: Verify Python ctypes binding
+        run: |
+          CIDERBUS_LIB="$PWD/build/idevice_driver.so" python3 bindings/python/ciderbus.py
+
+  windows-xp-x86-x64:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install MinGW-w64 & Wine
+        run: |
+          sudo dpkg --add-architecture i386
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq cmake ninja-build mingw-w64 osslsigncode wine wine32 wine64
+
+      - name: Build Windows XP+ x86 & x64 Binaries and WDM .sys Drivers
+        run: ./scripts/build_all.sh
+
+      - name: Verify Zero Vista+ Imports (Windows XP SP3 Compatibility)
+        run: |
+          for f in dist/win-x86/bin/idevice-usbmuxd.exe dist/win-x86/bin/CiderBusGUI.exe dist/win-x86/bin/idevice_driver.dll \
+                   dist/win-x64/bin/idevice-usbmuxd.exe dist/win-x64/bin/CiderBusGUI.exe dist/win-x64/bin/idevice_driver.dll; do
+            if x86_64-w64-mingw32-objdump -p "$f" 2>/dev/null | grep -E "CancelIoEx|WSAPoll|GetTickCount64"; then
+              echo "ERROR: Vista+ import found in $f"
+              exit 1
+            fi
+          done
+          echo "Verified zero Vista+ hard imports across all x86 & x64 executables and DLLs."
+
+      - name: Run Windows x86 & x64 Tests under Wine (winxp mode)
+        env:
+          WINEDEBUG: -all
+        run: |
+          wine reg add "HKCU\\Software\\Wine" /v Version /t REG_SZ /d winxp /f >/dev/null
+          for t in test_usb_ids_and_serial test_usbmux_usb test_recovery_dfu test_daemon_and_c_api test_v11_features test_c11_header; do
+            wine build-win-x86/${t}.exe
+            wine build-win-x64/${t}.exe
+          done
+
+      - name: Upload Windows Release Artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ciderbus-windows-xp-x86-x64
+          path: |
+            dist/win-x86/
+            dist/win-x64/
+            dist/certs/usbaapl_oss_test.cer

@@ -1,81 +1,66 @@
-# CiderBus
+# CiderBus v1.1.0
 
 A clean-room **C11 / C++20** open-source implementation of the Apple Mobile Device USB driver (`usbaapl`) and `usbmux` stack shipped with iTunes — supporting **Windows XP SP3 (x86/x64) through Windows 11**, plus **Linux & macOS**.
 
-![CiderBus Windows XP Installer](dist/installer/ciderbus_xp_installer_screenshot.png)
+![CiderBus Control Center GUI (Windows XP+)](dist/installer/ciderbus_gui_xp_screenshot.png)
 
-## Components
+## Highlights in v1.1.0
 
-1. **Windows Kernel-Mode USB Drivers (`driver/windows/`)**
-   - **WDM Driver (`driver/windows/wdm/`)**: Pure C11 WDM driver compiled to native PE32 (`x86`, Subsystem `5.1`) and PE32+ (`x64`, Subsystem `5.2`) `usbaapl_oss.sys` binaries with zero external framework dependencies.
-   - **KMDF Driver (`driver/windows/`)**: Pure C11 WDF/KMDF driver + Visual Studio / WDK 10/11 `.vcxproj` (`Win32`, `x64`, `ARM64`).
-2. **Cross-Platform C++20 Protocol Stack & C11 Public API (`include/`, `src/`)**
-   - **Normal Mode**: USB configuration discovery (`0xFF / 0xFE / 0x02`), USBMux v1 & v2 (`0xFEEDFACE` + sequence tracking), full TCP-over-USB multiplexer, and a local `usbmuxd`-compatible TCP daemon (`127.0.0.1:27015`, binary + XML plist) with native Windows SCM service support (`AppleMobileDeviceOSS`).
-   - **Recovery Mode**: iBoot/iBEC/iBSS vendor control transfers (`0x40`/`0xC0`/`0x41`), `getenv`/`setenv`/`saveenv`/`exit-recovery`, and alt-setting 1 bulk image upload.
-   - **DFU Mode**: USB DFU 1.1 (`DNLOAD`, `GETSTATUS`, `CLRSTATUS`, `GETSTATE`, `ABORT`, 2048-byte packets, manifest polling) and BootROM/iBoot serial string parsing (`CPID`, `ECID`, `BDID`, `SRTG`, `UDID`).
-3. **Dual-Architecture Inno Setup Installers (`installer/`)**
-   - `CiderBus-1.0.0-xp-x86-x64-setup.exe` — Inno Setup 5.6.1 Unicode installer supporting **Windows XP SP3 (x86/x64)** through Windows 11.
-   - `CiderBus-1.0.0-x86-x64-setup.exe` — Modern Inno Setup 6.x installer for Windows 7–11.
+1. **Native Win32 GUI & System Tray (`CiderBusGUI.exe`)**:
+   - Exposes every CLI option visually in a zero-dependency native Win32 Control Center (`Subsystem 5.1` x86 / `5.2` x64 — runs natively from **Windows XP SP3** to **Windows 11**).
+   - Live device list, auto-hotplug watch, Lockdown info, Copy UDID/ECID, Enter/Exit Recovery, USBMux Daemon + Wireshark `.pcap` toggle, USB Port Proxy (`iproxy`), Windows Service SCM buttons, iBoot command/getenv/upload, DFU status/send/abort, and minimize-to-tray menu.
+2. **Lockdown Client, USB Port Proxy & Wireshark `.pcap` Capture**:
+   - `LockdownClient` (`port 62078` XML plist RPC: `QueryType`, `GetValue`, `EnterRecovery`).
+   - Built-in `PortProxy` (`idevice-usbmuxd proxy <id> 2222:22`) drop-in `iproxy` replacement.
+   - `PcapWriter` (`--pcap capture.pcap`) wrapping USBMux TCP-over-USB frames in `LINKTYPE_RAW` IPv4/TCP so Wireshark decodes streams immediately.
+3. **Real-Time Hotplug & `usbmuxd` `Listen` Streaming**:
+   - `HotplugMonitor` pushes live `Attached` / `Detached` events over both binary (`MSG_DEVICE_ADD`/`MSG_DEVICE_REMOVE`) and XML plist `Listen` streams.
+4. **Windows Kernel Drivers (`driver/windows/`)**:
+   - Compiled **WDM** `usbaapl_oss.sys` (`Subsystem 5.1` x86 & `5.2` x64, `WDM_DRIVER`, SHA-256 test-signed) + XP (`Class=USB`) and modern INFs.
+   - Complete **WDK KMDF** project (`driver/windows/usbaapl_oss.vcxproj`, `Win32`/`x64`/`ARM64`).
+5. **CI/CD & Language Bindings (`bindings/`)**:
+   - GitHub Actions workflow ([.github/workflows/ci.yml](.github/workflows/ci.yml)) testing Linux (Release + ASan/UBSan + Python binding) and Windows XP x86/x64 (MinGW + WDM `.sys` + zero-Vista-import check + Wine `winxp` tests).
+   - Language bindings over the C11 ABI (`include/idevice/idevice_driver.h`): **Python** (`ctypes`), **Rust**, **C#/.NET** (`P/Invoke`), and **Go** (`cgo`).
 
-## Architecture
-
-```
-+----------------------------------------------------------------------+
-|  Client Apps (C11 API, C++20 API, or usbmuxd TCP 127.0.0.1:27015)    |
-+----------------------------------------------------------------------+
-|  MuxDaemon (local binary & XML plist usbmuxd server + Win SCM)       |
-|  MuxSession / MuxConnection (USBMux v1 & v2 0xFEEDFACE, TCP-over-USB)|
-|  RecoveryClient (iBoot 0x40/0xC0/0x41 + Bulk OUT)                    |
-|  DfuClient (USB DFU 1.1 DNLOAD/GETSTATUS/CLRSTATUS/ABORT/Manifest)   |
-+----------------------------------+-----------------------------------+
-|  WinIoctlTransport (Windows XP+) |  LibUsbTransport (Linux/macOS)    |
-|  SetupDi + DeviceIoControl       |  libusb-1.0 (0xFF/0xFE/0x02 cfg)  |
-+----------------------------------+-----------------------------------+
-|  usbaapl_oss.sys (WDM / KMDF)    |  OS USB Stack / WinUSB            |
-+----------------------------------+-----------------------------------+
-```
-
-### Supported Apple USB Modes (`VID = 0x05AC`)
-
-| Mode | Product IDs | USB Interface / Protocol |
-| --- | --- | --- |
-| **Normal (USBMux)** | `0x1290`–`0x12AF` (composite `0x12A8`, iPad `0x12AB`) | Class `0xFF`, SubClass `0xFE`, Protocol `0x02`, Bulk IN/OUT, USBMux v1 & v2 (`0xFEEDFACE`) |
-| **Recovery (iBoot)** | `0x1280`–`0x1283` (`0x1281` standard) | Vendor Control `0x40`/`0xC0`/`0x41` + Alt Setting 1 Bulk OUT (`0x04`) |
-| **DFU / WTF (SecureROM)** | `0x1227`, `0x1222`, `0x1881` | USB DFU 1.1 Class Control (`0x21`/`0xA1`), 2048-byte packets |
-
-## Building & Testing
-
-### Linux / macOS + Windows XP/x86/x64 Cross-Compilation
+## CLI Reference
 
 ```bash
-# Build native Linux + Windows XP+ x86/x64 user-space + WDM usbaapl_oss.sys + Authenticode test-signing
-./scripts/build_all.sh
-
-# Also compile both Inno Setup installers (XP 5.6.1 & Modern 6.x)
-ISCC_XP_CMD="wine /path/to/is561/ISCC.exe" \
-ISCC_CMD="wine /path/to/is622/ISCC.exe" \
-./scripts/build_all.sh
-```
-
-### CLI & Service Usage
-
-```bash
-# Enumerate connected Apple USB devices
+# Enumerate connected Apple USB devices (add --mock to try built-in simulator)
 idevice-usbmuxd list
+idevice-usbmuxd watch
 
-# Run local usbmuxd-compatible TCP daemon on 127.0.0.1:27015
-idevice-usbmuxd daemon 27015
+# Query Lockdown device info & mode switching
+idevice-usbmuxd info 1
+idevice-usbmuxd enter-recovery 1
+idevice-usbmuxd exit-recovery 2
 
-# Test without physical hardware using built-in Normal/Recovery/DFU simulator
-idevice-usbmuxd --mock list
+# Built-in USB port forwarder (iproxy) + optional Wireshark PCAP capture
+idevice-usbmuxd --pcap capture.pcap proxy 1 2222:22
+
+# Start local usbmuxd-compatible TCP server (binary + XML plist, ListDevices, Listen, Connect)
+idevice-usbmuxd --pcap mux.pcap daemon 27015
+
+# Recovery (iBoot) & DFU (SecureROM) operations
+idevice-usbmuxd recovery 2 "setenv auto-boot true"
+idevice-usbmuxd recovery-getenv 2 build-version
+idevice-usbmuxd recovery-upload 2 iBEC.img4
+idevice-usbmuxd dfu-status 3
+idevice-usbmuxd dfu-send 3 iBSS.img4
+idevice-usbmuxd dfu-abort 3
 
 # Windows Service Control Manager (Administrator)
 idevice-usbmuxd.exe install-service
 sc start AppleMobileDeviceOSS
 ```
 
-### Native Windows Build (MSVC + WDK KMDF + Inno Setup)
+## Building & Testing
 
-```powershell
-.\scripts\build_windows.ps1 -BuildKmdfDriver
+```bash
+# Build native Linux + Windows XP+ x86/x64 (GUI, CLI, DLL, WDM .sys) + Authenticode test-signing
+./scripts/build_all.sh
+
+# Also compile both Inno Setup installers (XP 5.6.1 & Modern 6.x)
+ISCC_XP_CMD="wine /path/to/is561/ISCC.exe" \
+ISCC_CMD="wine /path/to/is622/ISCC.exe" \
+./scripts/build_all.sh
 ```

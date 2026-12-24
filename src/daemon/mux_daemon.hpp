@@ -1,8 +1,7 @@
 /**
  * @file mux_daemon.hpp
- * @brief Local usbmuxd-compatible TCP/Unix socket server bridging local
- *        clients (like libimobiledevice or iTunes-compatible tools) to
- *        USB-connected Apple Mobile Devices.
+ * @brief Local usbmuxd-compatible TCP server with real-time Hotplug Listen
+ *        streaming and optional Wireshark .pcap USBMux packet capture.
  */
 
 #pragma once
@@ -17,6 +16,8 @@
 #include <vector>
 
 #include "idevice/idevice_driver.hpp"
+#include "hotplug.hpp"
+#include "../protocol/pcap_writer.hpp"
 #include "../protocol/usbmux_usb.hpp"
 
 namespace idevice {
@@ -52,7 +53,8 @@ struct PacketHeader {
 
 /**
  * Multi-device USBMux daemon exposing the standard Apple Mobile Device Service
- * local TCP listener (default 127.0.0.1:27015, or ephemeral port 0 for testing).
+ * local TCP listener (default 127.0.0.1:27015, or ephemeral port 0 for testing),
+ * live Hotplug Listen event streaming, and optional Wireshark .pcap logging.
  */
 class MuxDaemon {
 public:
@@ -61,6 +63,10 @@ public:
 
     MuxDaemon(const MuxDaemon&) = delete;
     MuxDaemon& operator=(const MuxDaemon&) = delete;
+
+    /** Enables Wireshark-compatible .pcap logging for all USBMux TCP traffic. */
+    bool enable_pcap(const std::string& pcap_path);
+    void disable_pcap();
 
     /**
      * Starts listening on loopback TCP (host_port == 0 picks an ephemeral port).
@@ -76,14 +82,28 @@ public:
     void scan_devices();
 
 private:
+    struct ListenerClient {
+        int  fd = -1;
+        bool plist_mode = true;
+    };
+
     void accept_loop();
     void handle_client(int client_fd);
+    void handle_listen_client(int client_fd, bool plist_mode);
+    void broadcast_attached(const DeviceDescriptor& d);
+    void broadcast_detached(uint32_t device_id);
     void bridge_connection(int client_fd, std::shared_ptr<MuxConnection> usb_conn);
 
     std::shared_ptr<MuxSession> get_or_open_session(uint32_t device_id);
     std::string build_list_devices_plist();
+    static std::string build_attached_plist(const DeviceDescriptor& d);
+    static std::string build_detached_plist(uint32_t device_id);
 
     std::shared_ptr<DriverContext> ctx_;
+    std::unique_ptr<HotplugMonitor> hotplug_;
+    std::shared_ptr<PcapWriter> pcap_;
+    std::mutex pcap_mu_;
+
     std::atomic<bool>     running_{false};
     std::atomic<uint16_t> bound_port_{0};
     int                   listen_fd_ = -1;
@@ -92,6 +112,9 @@ private:
 
     std::mutex sessions_mu_;
     std::unordered_map<uint32_t, std::shared_ptr<MuxSession>> sessions_;
+
+    std::mutex listeners_mu_;
+    std::vector<ListenerClient> listeners_;
 
     std::mutex clients_mu_;
     std::vector<std::thread> client_threads_;

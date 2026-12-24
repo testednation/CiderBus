@@ -48,7 +48,16 @@ public:
     ~MockUsbTransport() override = default;
 
     void add_device(MockDeviceConfig cfg);
+    void remove_device(uint32_t device_id);
     std::shared_ptr<MockDeviceTelemetry> telemetry(uint32_t device_id) const;
+
+    /** Creates a realistic simulated lockdownd (port 62078) XML plist RPC handler. */
+    static MockTcpServiceHandler make_lockdownd_handler(
+        std::string device_name,
+        std::string product_type,
+        std::string product_version,
+        std::string udid,
+        std::function<void()> on_enter_recovery = nullptr);
 
     std::string name() const override { return "mock-usb"; }
     std::vector<DeviceDescriptor> enumerate() const override;
