@@ -1,26 +1,31 @@
-# CiderBus v1.1.0
+# CiderBus v1.1.1
 
 A clean-room **C11 / C++20** open-source implementation of the Apple Mobile Device USB driver (`usbaapl`) and `usbmux` stack shipped with iTunes — supporting **Windows XP SP3 (x86/x64) through Windows 11**, plus **Linux & macOS**.
 
 ![CiderBus Control Center GUI (Windows XP+)](dist/installer/ciderbus_gui_xp_screenshot.png)
 
-## Highlights in v1.1.0
+## What's New in v1.1.1
 
-1. **Native Win32 GUI & System Tray (`CiderBusGUI.exe`)**:
-   - Exposes every CLI option visually in a zero-dependency native Win32 Control Center (`Subsystem 5.1` x86 / `5.2` x64 — runs natively from **Windows XP SP3** to **Windows 11**).
-   - Live device list, auto-hotplug watch, Lockdown info, Copy UDID/ECID, Enter/Exit Recovery, USBMux Daemon + Wireshark `.pcap` toggle, USB Port Proxy (`iproxy`), Windows Service SCM buttons, iBoot command/getenv/upload, DFU status/send/abort, and minimize-to-tray menu.
-2. **Lockdown Client, USB Port Proxy & Wireshark `.pcap` Capture**:
-   - `LockdownClient` (`port 62078` XML plist RPC: `QueryType`, `GetValue`, `EnterRecovery`).
-   - Built-in `PortProxy` (`idevice-usbmuxd proxy <id> 2222:22`) drop-in `iproxy` replacement.
-   - `PcapWriter` (`--pcap capture.pcap`) wrapping USBMux TCP-over-USB frames in `LINKTYPE_RAW` IPv4/TCP so Wireshark decodes streams immediately.
-3. **Real-Time Hotplug & `usbmuxd` `Listen` Streaming**:
-   - `HotplugMonitor` pushes live `Attached` / `Detached` events over both binary (`MSG_DEVICE_ADD`/`MSG_DEVICE_REMOVE`) and XML plist `Listen` streams.
-4. **Windows Kernel Drivers (`driver/windows/`)**:
-   - Compiled **WDM** `usbaapl_oss.sys` (`Subsystem 5.1` x86 & `5.2` x64, `WDM_DRIVER`, SHA-256 test-signed) + XP (`Class=USB`) and modern INFs.
-   - Complete **WDK KMDF** project (`driver/windows/usbaapl_oss.vcxproj`, `Win32`/`x64`/`ARM64`).
-5. **CI/CD & Language Bindings (`bindings/`)**:
-   - GitHub Actions workflow ([.github/workflows/ci.yml](.github/workflows/ci.yml)) testing Linux (Release + ASan/UBSan + Python binding) and Windows XP x86/x64 (MinGW + WDM `.sys` + zero-Vista-import check + Wine `winxp` tests).
-   - Language bindings over the C11 ABI (`include/idevice/idevice_driver.h`): **Python** (`ctypes`), **Rust**, **C#/.NET** (`P/Invoke`), and **Go** (`cgo`).
+1. **USBMux USB Bulk Frame Reassembly & `PROTO_SETUP (8)`**:
+   - Persistent `rx_accum_` cross-transfer reassembly across arbitrary USB bulk IN fragments, iOS 16–18 `PROTO_SETUP` (`8`) handling, and signed modular 32-bit TCP sequence/window arithmetic.
+2. **WDM Kernel Driver Hardening (`usbaapl_oss.sys`)**:
+   - Automatic Zero-Length Packet (ZLP) follow-up URB on Bulk OUT multiples of `wMaxPacketSize`, real synchronous URB & EP0 control transfer timeouts (`KeWaitForSingleObject` + `IoCancelIrp`), and `IRP_MJ_CLEANUP` (`URB_FUNCTION_ABORT_PIPE`) on handle close.
+3. **Dynamic Worker Thread Reaping**:
+   - `MuxDaemon` and `PortProxy` track and reap detached client workers immediately on disconnect and unblock all active sockets cleanly on `stop()`.
+4. **Non-Blocking Win32 GUI, Progress Bar, Custom Icon & `VS_VERSION_INFO`**:
+   - Background USB worker thread keeps `CiderBusGUI.exe` responsive during Lockdown/Recovery/DFU transfers with a live Win32 `PROGRESS_CLASSA` bar, custom multi-size CiderBus `.ico` (window, tray, installers), and embedded `VS_VERSION_INFO` resources in GUI, CLI, DLL, and `.sys`.
+5. **Recursive XML & Binary (`bplist00`) Plist Engine**:
+   - Full clean-room DOM parser & serializer (`src/protocol/plist.hpp/.cpp`) with XML entity escaping, Base64 `<data>`, and `bplist00` binary plist support wired into `LockdownClient` and `MuxDaemon`.
+6. **POSIX Unix Domain Socket (`/var/run/usbmuxd`)**:
+   - `MuxDaemon::start_unix()` and `idevice-usbmuxd daemon --unix /var/run/usbmuxd` for drop-in `libimobiledevice` compatibility on Linux/macOS.
+
+## Core Capabilities
+
+- **Native Win32 GUI & System Tray (`CiderBusGUI.exe`)**: Exposes every CLI option visually (`Subsystem 5.1` x86 / `5.2` x64 — runs natively from **Windows XP SP3** to **Windows 11**).
+- **Lockdown, Port Proxy & Wireshark `.pcap`**: `LockdownClient` (`port 62078`), drop-in `iproxy` (`PortProxy`), and `LINKTYPE_RAW` `.pcap` packet capture (`PcapWriter`).
+- **Real-Time Hotplug & `usbmuxd` `Listen` Streaming**: `HotplugMonitor` pushes live `Attached` / `Detached` events over binary and XML plist `Listen` streams.
+- **Windows Kernel Drivers (`driver/windows/`)**: Compiled **WDM** `usbaapl_oss.sys` (`5.01` x86 & `5.02` x64, `WDM_DRIVER`, SHA-256 test-signed) + XP/Modern INFs, plus a complete **WDK KMDF** project (`Win32`/`x64`/`ARM64`).
+- **CI/CD & Language Bindings (`bindings/`)**: GitHub Actions ([.github/workflows/ci.yml](.github/workflows/ci.yml)) + **Python** (`ctypes`), **Rust**, **C#/.NET** (`P/Invoke`), and **Go** (`cgo`) bindings.
 
 ## CLI Reference
 
@@ -37,8 +42,9 @@ idevice-usbmuxd exit-recovery 2
 # Built-in USB port forwarder (iproxy) + optional Wireshark PCAP capture
 idevice-usbmuxd --pcap capture.pcap proxy 1 2222:22
 
-# Start local usbmuxd-compatible TCP server (binary + XML plist, ListDevices, Listen, Connect)
+# Start local usbmuxd-compatible TCP server or POSIX Unix domain socket
 idevice-usbmuxd --pcap mux.pcap daemon 27015
+idevice-usbmuxd daemon --unix /var/run/usbmuxd   # Linux / macOS
 
 # Recovery (iBoot) & DFU (SecureROM) operations
 idevice-usbmuxd recovery 2 "setenv auto-boot true"

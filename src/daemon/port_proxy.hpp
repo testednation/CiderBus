@@ -6,11 +6,12 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <memory>
 #include <mutex>
 #include <thread>
-#include <vector>
+#include <unordered_set>
 
 #include "../protocol/usbmux_usb.hpp"
 
@@ -35,6 +36,7 @@ public:
     uint16_t local_port() const noexcept { return bound_port_.load(); }
     uint16_t device_port() const noexcept { return device_port_; }
     bool is_running() const noexcept { return running_.load(); }
+    size_t active_worker_count() const;
 
 private:
     void accept_loop();
@@ -46,9 +48,11 @@ private:
     std::atomic<uint16_t> bound_port_{0};
     int                   listen_fd_ = -1;
 
-    std::thread accept_thread_;
-    std::mutex  workers_mu_;
-    std::vector<std::thread> workers_;
+    std::thread             accept_thread_;
+    mutable std::mutex      workers_mu_;
+    std::condition_variable workers_cv_;
+    size_t                  active_workers_ = 0;
+    std::unordered_set<int> active_fds_;
 };
 
 } // namespace idevice

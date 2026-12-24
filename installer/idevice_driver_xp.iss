@@ -5,7 +5,7 @@
 ;
 
 #define MyAppName      "CiderBus (XP+)"
-#define MyAppVersion   "1.1.0"
+#define MyAppVersion   "1.1.1"
 #define MyAppPublisher "CiderBus Project"
 #define MyAppExeName   "idevice-usbmuxd.exe"
 #define MyGuiExeName   "CiderBusGUI.exe"
@@ -24,6 +24,7 @@ DefaultDirName={pf}\CiderBus
 DefaultGroupName=CiderBus
 AllowNoIcons=yes
 LicenseFile=LICENSE.txt
+SetupIconFile=..\resources\ciderbus.ico
 OutputDir=..\dist\installer
 OutputBaseFilename=CiderBus-{#MyAppVersion}-xp-x86-x64-setup
 Compression=lzma2/max
@@ -34,6 +35,7 @@ MinVersion=5.1sp3
 ArchitecturesInstallIn64BitMode=x64
 ChangesEnvironment=yes
 UninstallDisplayName={#MyAppName} {#MyAppVersion}
+UninstallDisplayIcon={app}\bin\{#MyGuiExeName}
 
 [Languages]
 Name: "english"; MessagesFile: "compiler:Default.isl"

@@ -24,16 +24,18 @@ mkdir -p dist/win-x86/bin dist/win-x86/lib dist/win-x86/driver \
          dist/win-x64/bin dist/win-x64/lib dist/win-x64/driver \
          dist/installer dist/certs
 
+i686-w64-mingw32-windres resources/usbaapl_wdm.rc -O coff -o build-win-x86/usbaapl_wdm_res.o
 i686-w64-mingw32-gcc -std=c11 -O2 -Wall -Wextra -Werror \
     -Iinclude -I/usr/i686-w64-mingw32/include/ddk \
     -nostdlib -Wl,--subsystem,native:5.01 -Wl,--entry,_DriverEntry@8 \
     -Wl,--major-os-version,5 -Wl,--minor-os-version,1 \
     -Wl,--wdmdriver -Wl,--dynamicbase -Wl,--nxcompat -Wl,--enable-reloc-section \
     -Wl,--image-base,0x10000 -Wl,--file-alignment,0x200 -Wl,--section-alignment,0x1000 \
-    driver/windows/wdm/usbaapl_wdm.c \
+    driver/windows/wdm/usbaapl_wdm.c build-win-x86/usbaapl_wdm_res.o \
     -o dist/win-x86/driver/usbaapl_oss.sys \
     -lntoskrnl -lusbd -lhal
 
+x86_64-w64-mingw32-windres resources/usbaapl_wdm.rc -O coff -o build-win-x64/usbaapl_wdm_res.o
 x86_64-w64-mingw32-gcc -std=c11 -O2 -Wall -Wextra -Werror \
     -Iinclude -I/usr/x86_64-w64-mingw32/include/ddk \
     -nostdlib -Wl,--subsystem,native:5.02 -Wl,--entry,DriverEntry \
@@ -41,7 +43,7 @@ x86_64-w64-mingw32-gcc -std=c11 -O2 -Wall -Wextra -Werror \
     -Wl,--wdmdriver -Wl,--dynamicbase -Wl,--nxcompat -Wl,--high-entropy-va \
     -Wl,--enable-reloc-section \
     -Wl,--image-base,0x140000000 -Wl,--file-alignment,0x200 -Wl,--section-alignment,0x1000 \
-    driver/windows/wdm/usbaapl_wdm.c \
+    driver/windows/wdm/usbaapl_wdm.c build-win-x64/usbaapl_wdm_res.o \
     -o dist/win-x64/driver/usbaapl_oss.sys \
     -lntoskrnl -lusbd -lhal
 
@@ -61,7 +63,7 @@ sign_pe() {
         -certs dist/certs/usbaapl_oss_test.pem \
         -key   dist/certs/usbaapl_oss_test.key \
         -h sha256 \
-        -n "CiderBus v1.1.0 — Apple Mobile Device USB Driver (Windows XP+)" \
+        -n "CiderBus v1.1.1 - Apple Mobile Device USB Driver (Windows XP+)" \
         -in "$target" -out "$tmp" >/dev/null
     mv "$tmp" "$target"
 }
@@ -87,18 +89,18 @@ if command -v openssl >/dev/null && command -v osslsigncode >/dev/null; then
     sign_pe dist/win-x64/bin/CiderBusGUI.exe
 fi
 
-echo "==> [6/6] Building CiderBus v1.1.0 Inno Setup installers (XP 5.6.1 & Modern 6.x)..."
+echo "==> [6/6] Building CiderBus v1.1.1 Inno Setup installers (XP 5.6.1 & Modern 6.x)..."
 if [[ -n "${ISCC_XP_CMD:-}" ]]; then
     $ISCC_XP_CMD /Q installer/idevice_driver_xp.iss
     if command -v osslsigncode >/dev/null && [[ -f dist/certs/usbaapl_oss_test.key ]]; then
-        sign_pe dist/installer/CiderBus-1.1.0-xp-x86-x64-setup.exe
+        sign_pe dist/installer/CiderBus-1.1.1-xp-x86-x64-setup.exe
     fi
 fi
 if [[ -n "${ISCC_CMD:-}" ]]; then
     $ISCC_CMD /Q installer/idevice_driver.iss
     if command -v osslsigncode >/dev/null && [[ -f dist/certs/usbaapl_oss_test.key ]]; then
-        sign_pe dist/installer/CiderBus-1.1.0-x86-x64-setup.exe
+        sign_pe dist/installer/CiderBus-1.1.1-x86-x64-setup.exe
     fi
 fi
 
-echo "Done. All CiderBus v1.1.0 XP-compatible x86/x64 binaries, GUI, WDM .sys drivers, and installers staged under $ROOT_DIR/dist/"
+echo "Done. All CiderBus v1.1.1 XP-compatible x86/x64 binaries, GUI, WDM .sys drivers, and installers staged under $ROOT_DIR/dist/"

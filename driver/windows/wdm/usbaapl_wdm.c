@@ -25,14 +25,15 @@ UsbSubmitInternalIoctlSync(
     PUSBAAPL_DEVICE_EXTENSION DevExt,
     ULONG IoControlCode,
     PVOID Arg1,
-    PVOID Arg2
+    PVOID Arg2,
+    ULONG TimeoutMs
 )
 {
-    KEVENT           event;
-    IO_STATUS_BLOCK  iosb;
-    PIRP             irp;
+    KEVENT             event;
+    IO_STATUS_BLOCK    iosb;
+    PIRP               irp;
     PIO_STACK_LOCATION stack;
-    NTSTATUS         status;
+    NTSTATUS           status;
 
     KeInitializeEvent(&event, NotificationEvent, FALSE);
     RtlZeroMemory(&iosb, sizeof(iosb));
@@ -56,18 +57,49 @@ UsbSubmitInternalIoctlSync(
 
     status = IoCallDriver(DevExt->LowerDeviceObject, irp);
     if (status == STATUS_PENDING) {
-        KeWaitForSingleObject(&event, Executive, KernelMode, FALSE, NULL);
-        status = iosb.Status;
+        if (TimeoutMs > 0) {
+            LARGE_INTEGER timeout;
+            NTSTATUS      waitStatus;
+            timeout.QuadPart = -10000LL * (LONGLONG)TimeoutMs;
+            waitStatus = KeWaitForSingleObject(
+                &event, Executive, KernelMode, FALSE, &timeout);
+            if (waitStatus == STATUS_TIMEOUT) {
+                IoCancelIrp(irp);
+                KeWaitForSingleObject(&event, Executive, KernelMode, FALSE, NULL);
+                status = (iosb.Status == STATUS_CANCELLED || iosb.Status == STATUS_PENDING)
+                    ? STATUS_IO_TIMEOUT
+                    : iosb.Status;
+            } else {
+                status = iosb.Status;
+            }
+        } else {
+            KeWaitForSingleObject(&event, Executive, KernelMode, FALSE, NULL);
+            status = iosb.Status;
+        }
     }
 
     return status;
 }
 
 static NTSTATUS
-UsbSubmitUrbSync(PUSBAAPL_DEVICE_EXTENSION DevExt, PURB Urb)
+UsbSubmitUrbSync(PUSBAAPL_DEVICE_EXTENSION DevExt, PURB Urb, ULONG TimeoutMs)
 {
     return UsbSubmitInternalIoctlSync(
-        DevExt, IOCTL_INTERNAL_USB_SUBMIT_URB, Urb, NULL);
+        DevExt, IOCTL_INTERNAL_USB_SUBMIT_URB, Urb, NULL, TimeoutMs);
+}
+
+static NTSTATUS
+UsbAbortPipeSync(PUSBAAPL_DEVICE_EXTENSION DevExt, USBD_PIPE_HANDLE Pipe)
+{
+    URB urb;
+    if (Pipe == NULL) {
+        return STATUS_SUCCESS;
+    }
+    RtlZeroMemory(&urb, sizeof(urb));
+    urb.UrbPipeRequest.Hdr.Length   = sizeof(struct _URB_PIPE_REQUEST);
+    urb.UrbPipeRequest.Hdr.Function = URB_FUNCTION_ABORT_PIPE;
+    urb.UrbPipeRequest.PipeHandle   = Pipe;
+    return UsbSubmitUrbSync(DevExt, &urb, 1000u);
 }
 
 static NTSTATUS
@@ -96,7 +128,7 @@ UsbGetDescriptorSync(
         BufferLength,
         NULL);
 
-    status = UsbSubmitUrbSync(DevExt, &urb);
+    status = UsbSubmitUrbSync(DevExt, &urb, 5000u);
     if (OutTransferred != NULL) {
         *OutTransferred = NT_SUCCESS(status)
             ? urb.UrbControlDescriptorRequest.TransferBufferLength
@@ -305,7 +337,7 @@ UsbSelectConfigurationAndBind(
         }
     }
 
-    status = UsbSubmitUrbSync(DevExt, urb);
+    status = UsbSubmitUrbSync(DevExt, urb, 5000u);
     if (NT_SUCCESS(status)) {
         PUSBD_INTERFACE_INFORMATION srcInfo = ifaceList[0].Interface;
         DevExt->ConfigurationHandle = urb->UrbSelectConfiguration.ConfigurationHandle;
@@ -334,7 +366,7 @@ UsbUnconfigureDevice(PUSBAAPL_DEVICE_EXTENSION DevExt)
     URB urb;
     RtlZeroMemory(&urb, sizeof(urb));
     UsbBuildSelectConfigurationRequest(&urb, sizeof(struct _URB_SELECT_CONFIGURATION), NULL);
-    (void)UsbSubmitUrbSync(DevExt, &urb);
+    (void)UsbSubmitUrbSync(DevExt, &urb, 2000u);
     DevExt->ConfigurationHandle = NULL;
     DevExt->BulkInPipe  = NULL;
     DevExt->BulkOutPipe = NULL;
@@ -356,7 +388,7 @@ DriverEntry(
     DriverObject->DriverUnload                         = UsbAaplUnload;
     DriverObject->MajorFunction[IRP_MJ_CREATE]         = UsbAaplDispatchCreateClose;
     DriverObject->MajorFunction[IRP_MJ_CLOSE]          = UsbAaplDispatchCreateClose;
-    DriverObject->MajorFunction[IRP_MJ_CLEANUP]        = UsbAaplDispatchCreateClose;
+    DriverObject->MajorFunction[IRP_MJ_CLEANUP]        = UsbAaplDispatchCleanup;
     DriverObject->MajorFunction[IRP_MJ_READ]           = UsbAaplDispatchReadWrite;
     DriverObject->MajorFunction[IRP_MJ_WRITE]          = UsbAaplDispatchReadWrite;
     DriverObject->MajorFunction[IRP_MJ_DEVICE_CONTROL] = UsbAaplDispatchDeviceControl;
@@ -434,8 +466,28 @@ UsbAaplDispatchCreateClose(PDEVICE_OBJECT DeviceObject, PIRP Irp)
     return status;
 }
 
+NTSTATUS NTAPI
+UsbAaplDispatchCleanup(PDEVICE_OBJECT DeviceObject, PIRP Irp)
+{
+    PUSBAAPL_DEVICE_EXTENSION devExt = (PUSBAAPL_DEVICE_EXTENSION)DeviceObject->DeviceExtension;
+    NTSTATUS lockStatus = IoAcquireRemoveLock(&devExt->RemoveLock, Irp);
+
+    if (NT_SUCCESS(lockStatus)) {
+        if (devExt->Started && !devExt->Removed) {
+            (void)UsbAbortPipeSync(devExt, devExt->BulkInPipe);
+            (void)UsbAbortPipeSync(devExt, devExt->BulkOutPipe);
+        }
+        IoReleaseRemoveLock(&devExt->RemoveLock, Irp);
+    }
+
+    Irp->IoStatus.Status      = STATUS_SUCCESS;
+    Irp->IoStatus.Information = 0;
+    IoCompleteRequest(Irp, IO_NO_INCREMENT);
+    return STATUS_SUCCESS;
+}
+
 /* ========================================================================= */
-/* Bulk Read / Write (Asynchronous URB over DO_DIRECT_IO MDL)                */
+/* Bulk Read / Write (Asynchronous URB over DO_DIRECT_IO MDL + ZLP)          */
 /* ========================================================================= */
 
 static NTSTATUS NTAPI
@@ -454,9 +506,46 @@ UsbBulkIoCompletion(
     }
 
     if (ctx != NULL) {
-        if (NT_SUCCESS(Irp->IoStatus.Status) && ctx->Urb != NULL) {
-            Irp->IoStatus.Information =
+        if (ctx->NeedZlp &&
+            NT_SUCCESS(Irp->IoStatus.Status) &&
+            !Irp->Cancel &&
+            ctx->Urb != NULL &&
+            ctx->DevExt->Started &&
+            ctx->DevExt->BulkOutPipe != NULL)
+        {
+            PIO_STACK_LOCATION nextSp;
+
+            ctx->OriginalLength =
                 ctx->Urb->UrbBulkOrInterruptTransfer.TransferBufferLength;
+            ctx->NeedZlp    = FALSE;
+            ctx->IsZlpStage = TRUE;
+
+            RtlZeroMemory(ctx->Urb, sizeof(struct _URB_BULK_OR_INTERRUPT_TRANSFER));
+            UsbBuildInterruptOrBulkTransferRequest(
+                ctx->Urb,
+                (USHORT)sizeof(struct _URB_BULK_OR_INTERRUPT_TRANSFER),
+                ctx->DevExt->BulkOutPipe,
+                NULL,
+                NULL,
+                0,
+                USBD_TRANSFER_DIRECTION_OUT,
+                NULL);
+
+            nextSp = IoGetNextIrpStackLocation(Irp);
+            nextSp->MajorFunction = IRP_MJ_INTERNAL_DEVICE_CONTROL;
+            nextSp->Parameters.DeviceIoControl.IoControlCode =
+                IOCTL_INTERNAL_USB_SUBMIT_URB;
+            nextSp->Parameters.Others.Argument1 = ctx->Urb;
+
+            IoSetCompletionRoutine(Irp, UsbBulkIoCompletion, ctx, TRUE, TRUE, TRUE);
+            (void)IoCallDriver(ctx->DevExt->LowerDeviceObject, Irp);
+            return STATUS_MORE_PROCESSING_REQUIRED;
+        }
+
+        if (NT_SUCCESS(Irp->IoStatus.Status) && ctx->Urb != NULL) {
+            Irp->IoStatus.Information = ctx->IsZlpStage
+                ? ctx->OriginalLength
+                : ctx->Urb->UrbBulkOrInterruptTransfer.TransferBufferLength;
         }
         if (ctx->Urb != NULL) {
             ExFreePoolWithTag(ctx->Urb, USBAAPL_POOL_TAG);
@@ -537,8 +626,15 @@ UsbAaplDispatchReadWrite(PDEVICE_OBJECT DeviceObject, PIRP Irp)
         flags,
         NULL);
 
-    ctx->DevExt = devExt;
-    ctx->Urb    = urb;
+    ctx->DevExt         = devExt;
+    ctx->Urb            = urb;
+    ctx->OriginalLength = length;
+    ctx->NeedZlp        = (!isRead &&
+                           devExt->SendZeroLengthPacket &&
+                           devExt->BulkOutMaxPacket > 0 &&
+                           (length % devExt->BulkOutMaxPacket) == 0)
+                          ? TRUE : FALSE;
+    ctx->IsZlpStage     = FALSE;
 
     nextSp = IoGetNextIrpStackLocation(Irp);
     nextSp->MajorFunction                  = IRP_MJ_INTERNAL_DEVICE_CONTROL;
@@ -613,7 +709,8 @@ UsbHandleControlTransferIoctl(
     urb.UrbControlTransfer.SetupPacket[6] = (UCHAR)(req->length & 0xFFu);
     urb.UrbControlTransfer.SetupPacket[7] = (UCHAR)((req->length >> 8) & 0xFFu);
 
-    status = UsbSubmitUrbSync(DevExt, &urb);
+    status = UsbSubmitUrbSync(
+        DevExt, &urb, (req->timeout_ms > 0) ? req->timeout_ms : 5000u);
     if (NT_SUCCESS(status) && isIn) {
         *OutBytes = urb.UrbControlTransfer.TransferBufferLength;
     }
@@ -631,7 +728,7 @@ UsbResetPipeSync(PUSBAAPL_DEVICE_EXTENSION DevExt, USBD_PIPE_HANDLE Pipe)
     urb.UrbPipeRequest.Hdr.Length   = sizeof(struct _URB_PIPE_REQUEST);
     urb.UrbPipeRequest.Hdr.Function = URB_FUNCTION_SYNC_RESET_PIPE_AND_CLEAR_STALL;
     urb.UrbPipeRequest.PipeHandle   = Pipe;
-    return UsbSubmitUrbSync(DevExt, &urb);
+    return UsbSubmitUrbSync(DevExt, &urb, 2000u);
 }
 
 NTSTATUS NTAPI
@@ -721,7 +818,7 @@ UsbAaplDispatchDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
             req->alternate_setting);
         urb->UrbSelectInterface.Interface.Length = devExt->InterfaceInfo->Length;
 
-        status = UsbSubmitUrbSync(devExt, urb);
+        status = UsbSubmitUrbSync(devExt, urb, 5000u);
         if (NT_SUCCESS(status)) {
             RtlCopyMemory(
                 devExt->InterfaceInfo,
@@ -747,7 +844,7 @@ UsbAaplDispatchDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp)
 
     case IOCTL_IDEVICE_RESET_DEVICE:
         status = UsbSubmitInternalIoctlSync(
-            devExt, IOCTL_INTERNAL_USB_RESET_PORT, NULL, NULL);
+            devExt, IOCTL_INTERNAL_USB_RESET_PORT, NULL, NULL, 5000u);
         break;
 
     case IOCTL_IDEVICE_SET_PIPE_POLICY: {

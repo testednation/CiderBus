@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ciderbus VERSION 1.1.0 LANGUAGES C CXX)
+project(ciderbus VERSION 1.1.1 LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -60,6 +60,7 @@ set(IDEVICE_CORE_SOURCES
     src/transport/libusb_transport.cpp
     src/transport/win_ioctl_transport.cpp
     src/transport/mock_transport.cpp
+    src/protocol/plist.cpp
     src/protocol/usbmux_usb.cpp
     src/protocol/pcap_writer.cpp
     src/protocol/lockdown.cpp
@@ -103,7 +104,9 @@ endif()
 
 if(IDEVICE_BUILD_SHARED)
     if(MINGW)
-        add_library(idevice_driver_shared SHARED ${IDEVICE_CORE_SOURCES} $<TARGET_OBJECTS:idevice_winxp_compat>)
+        add_library(idevice_driver_shared SHARED ${IDEVICE_CORE_SOURCES} resources/ciderbus_dll.rc $<TARGET_OBJECTS:idevice_winxp_compat>)
+    elseif(WIN32)
+        add_library(idevice_driver_shared SHARED ${IDEVICE_CORE_SOURCES} resources/ciderbus_dll.rc)
     else()
         add_library(idevice_driver_shared SHARED ${IDEVICE_CORE_SOURCES})
     endif()
@@ -141,7 +144,9 @@ endif()
 
 # CLI / Daemon / Windows SCM Service
 if(MINGW)
-    add_executable(idevice-usbmuxd src/daemon/main.cpp $<TARGET_OBJECTS:idevice_winxp_compat>)
+    add_executable(idevice-usbmuxd src/daemon/main.cpp resources/ciderbus_cli.rc $<TARGET_OBJECTS:idevice_winxp_compat>)
+elseif(WIN32)
+    add_executable(idevice-usbmuxd src/daemon/main.cpp resources/ciderbus_cli.rc)
 else()
     add_executable(idevice-usbmuxd src/daemon/main.cpp)
 endif()
@@ -157,10 +162,10 @@ endif()
 # Native Windows XP SP3 - Windows 11 Win32 GUI & System Tray Application
 if(WIN32)
     if(MINGW)
-        add_executable(CiderBusGUI WIN32 src/gui/ciderbus_gui.cpp $<TARGET_OBJECTS:idevice_winxp_compat>)
+        add_executable(CiderBusGUI WIN32 src/gui/ciderbus_gui.cpp resources/ciderbus_gui.rc $<TARGET_OBJECTS:idevice_winxp_compat>)
         target_link_options(CiderBusGUI PRIVATE ${IDEVICE_WINXP_GUI_FLAGS})
     else()
-        add_executable(CiderBusGUI WIN32 src/gui/ciderbus_gui.cpp)
+        add_executable(CiderBusGUI WIN32 src/gui/ciderbus_gui.cpp resources/ciderbus_gui.rc)
     endif()
     target_include_directories(CiderBusGUI PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_compile_definitions(CiderBusGUI PRIVATE _WIN32_WINNT=0x0501 WINVER=0x0501)
@@ -200,6 +205,7 @@ if(IDEVICE_BUILD_TESTS)
     idevice_add_test(test_recovery_dfu       tests/test_recovery_dfu.cpp)
     idevice_add_test(test_daemon_and_c_api   tests/test_daemon_and_c_api.cpp)
     idevice_add_test(test_v11_features       tests/test_v11_features.cpp)
+    idevice_add_test(test_v11_fixes          tests/test_v11_fixes.cpp)
 
     # Pure C11 ABI & header compatibility test
     if(MINGW)

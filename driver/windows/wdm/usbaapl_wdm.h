@@ -60,6 +60,9 @@ typedef struct _USBAAPL_DEVICE_EXTENSION {
 typedef struct _USBAAPL_BULK_CONTEXT {
     PUSBAAPL_DEVICE_EXTENSION DevExt;
     PURB                      Urb;
+    ULONG                     OriginalLength;
+    BOOLEAN                   NeedZlp;
+    BOOLEAN                   IsZlpStage;
 } USBAAPL_BULK_CONTEXT, *PUSBAAPL_BULK_CONTEXT;
 
 /* Driver entry & PnP */
@@ -75,6 +78,7 @@ VOID NTAPI UsbAaplUnload(PDRIVER_OBJECT DriverObject);
 
 /* IRP Major Function Handlers */
 NTSTATUS NTAPI UsbAaplDispatchCreateClose(PDEVICE_OBJECT DeviceObject, PIRP Irp);
+NTSTATUS NTAPI UsbAaplDispatchCleanup(PDEVICE_OBJECT DeviceObject, PIRP Irp);
 NTSTATUS NTAPI UsbAaplDispatchReadWrite(PDEVICE_OBJECT DeviceObject, PIRP Irp);
 NTSTATUS NTAPI UsbAaplDispatchDeviceControl(PDEVICE_OBJECT DeviceObject, PIRP Irp);
 NTSTATUS NTAPI UsbAaplDispatchPnp(PDEVICE_OBJECT DeviceObject, PIRP Irp);

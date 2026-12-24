@@ -1,0 +1,32 @@
+#include <winver.h>
+
+101 ICON "ciderbus.ico"
+
+VS_VERSION_INFO VERSIONINFO
+ FILEVERSION 1,1,1,0
+ PRODUCTVERSION 1,1,1,0
+ FILEFLAGSMASK 0x3fL
+ FILEFLAGS 0x0L
+ FILEOS VOS_NT_WINDOWS32
+ FILETYPE VFT_APP
+ FILESUBTYPE VFT2_UNKNOWN
+BEGIN
+    BLOCK "StringFileInfo"
+    BEGIN
+        BLOCK "040904b0"
+        BEGIN
+            VALUE "CompanyName",      "CiderBus Project"
+            VALUE "FileDescription",  "CiderBus Control Center (Apple Mobile Device Driver & USBMux GUI)"
+            VALUE "FileVersion",      "1.1.1.0"
+            VALUE "InternalName",     "CiderBusGUI"
+            VALUE "LegalCopyright",   "MIT License - CiderBus Project"
+            VALUE "OriginalFilename", "CiderBusGUI.exe"
+            VALUE "ProductName",      "CiderBus Apple Mobile Device Driver"
+            VALUE "ProductVersion",   "1.1.1"
+        END
+    END
+    BLOCK "VarFileInfo"
+    BEGIN
+        VALUE "Translation", 0x409, 1200
+    END
+END

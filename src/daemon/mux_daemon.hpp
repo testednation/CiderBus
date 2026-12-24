@@ -7,12 +7,14 @@
 #pragma once
 
 #include <atomic>
+#include <condition_variable>
 #include <cstdint>
 #include <memory>
 #include <mutex>
 #include <string>
 #include <thread>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 #include "idevice/idevice_driver.hpp"
@@ -53,8 +55,9 @@ struct PacketHeader {
 
 /**
  * Multi-device USBMux daemon exposing the standard Apple Mobile Device Service
- * local TCP listener (default 127.0.0.1:27015, or ephemeral port 0 for testing),
- * live Hotplug Listen event streaming, and optional Wireshark .pcap logging.
+ * local TCP listener (default 127.0.0.1:27015) or POSIX Unix domain socket
+ * (default /var/run/usbmuxd), live Hotplug Listen event streaming, and optional
+ * Wireshark .pcap logging.
  */
 class MuxDaemon {
 public:
@@ -73,10 +76,19 @@ public:
      * Returns true on success; bound_port() returns the actual listening port.
      */
     bool start_tcp(uint16_t host_port = 27015);
+
+    /**
+     * Starts listening on a POSIX Unix domain socket (e.g. /var/run/usbmuxd).
+     * Returns false on Windows.
+     */
+    bool start_unix(const std::string& socket_path = "/var/run/usbmuxd");
+
     void stop();
 
     uint16_t bound_port() const noexcept { return bound_port_.load(); }
+    const std::string& unix_socket_path() const noexcept { return unix_socket_path_; }
     bool is_running() const noexcept { return running_.load(); }
+    size_t active_worker_count() const;
 
     /** Refreshes active USB sessions against transport->enumerate(). */
     void scan_devices();
@@ -87,6 +99,7 @@ private:
         bool plist_mode = true;
     };
 
+    void start_accept_and_hotplug();
     void accept_loop();
     void handle_client(int client_fd);
     void handle_listen_client(int client_fd, bool plist_mode);
@@ -106,6 +119,7 @@ private:
 
     std::atomic<bool>     running_{false};
     std::atomic<uint16_t> bound_port_{0};
+    std::string           unix_socket_path_;
     int                   listen_fd_ = -1;
 
     std::thread accept_thread_;
@@ -116,8 +130,10 @@ private:
     std::mutex listeners_mu_;
     std::vector<ListenerClient> listeners_;
 
-    std::mutex clients_mu_;
-    std::vector<std::thread> client_threads_;
+    mutable std::mutex      workers_mu_;
+    std::condition_variable workers_cv_;
+    size_t                  active_workers_ = 0;
+    std::unordered_set<int> active_fds_;
 };
 
 } // namespace idevice

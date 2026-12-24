@@ -5,10 +5,10 @@
  */
 
 #include "mux_daemon.hpp"
+#include "../protocol/plist.hpp"
 
 #include <algorithm>
 #include <cstring>
-#include <sstream>
 
 #ifdef _WIN32
 #define WIN32_LEAN_AND_MEAN
@@ -24,6 +24,8 @@ using socklen_t = int;
 #include <netinet/in.h>
 #include <poll.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/un.h>
 #include <unistd.h>
 #define CLOSE_SOCKET ::close
 #endif
@@ -55,15 +57,31 @@ inline uint16_t read_be16(const uint8_t* src) {
     return static_cast<uint16_t>((static_cast<uint16_t>(src[0]) << 8) | src[1]);
 }
 
-bool recv_exact(int fd, uint8_t* buf, size_t len) {
+bool recv_exact(int fd, uint8_t* buf, size_t len, const std::atomic<bool>& running) {
     size_t got = 0;
-    while (got < len) {
+    while (got < len && running.load()) {
+#ifdef _WIN32
+        fd_set rfds;
+        FD_ZERO(&rfds);
+        FD_SET(static_cast<SOCKET>(fd), &rfds);
+        timeval tv{0, 200000};
+        int prc = ::select(0, &rfds, nullptr, nullptr, &tv);
+        if (prc == 0) continue;
+        if (prc < 0) return false;
+#else
+        pollfd pfd{};
+        pfd.fd = fd;
+        pfd.events = POLLIN;
+        int prc = ::poll(&pfd, 1, 200);
+        if (prc == 0) continue;
+        if (prc < 0) return false;
+#endif
         auto rc = ::recv(fd, reinterpret_cast<char*>(buf + got),
                          static_cast<int>(len - got), 0);
         if (rc <= 0) return false;
         got += static_cast<size_t>(rc);
     }
-    return true;
+    return got == len;
 }
 
 bool send_all(int fd, const uint8_t* buf, size_t len) {
@@ -122,27 +140,24 @@ bool send_plist_packet(int fd, uint32_t tag, const std::string& xml) {
 }
 
 std::string make_plist_result(uint32_t number) {
-    std::ostringstream os;
-    os << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-       << "<plist version=\"1.0\"><dict>"
-       << "<key>MessageType</key><string>Result</string>"
-       << "<key>Number</key><integer>" << number << "</integer>"
-       << "</dict></plist>";
-    return os.str();
+    PlistDict d;
+    d["MessageType"] = "Result";
+    d["Number"]      = static_cast<int64_t>(number);
+    return plist_to_xml(PlistValue(std::move(d)));
 }
 
-std::string extract_xml_value(const std::string& xml, const std::string& key, const std::string& tag) {
-    const std::string key_token = "<key>" + key + "</key>";
-    size_t pos = xml.find(key_token);
-    if (pos == std::string::npos) return {};
-    const std::string open_tag = "<" + tag + ">";
-    const std::string close_tag = "</" + tag + ">";
-    size_t start = xml.find(open_tag, pos + key_token.size());
-    if (start == std::string::npos) return {};
-    start += open_tag.size();
-    size_t end = xml.find(close_tag, start);
-    if (end == std::string::npos) return {};
-    return xml.substr(start, end - start);
+PlistDict make_device_attached_dict(const DeviceDescriptor& d) {
+    PlistDict props;
+    props["ConnectionType"] = "USB";
+    props["DeviceID"]       = static_cast<int64_t>(d.device_id);
+    props["ProductID"]      = static_cast<int64_t>(d.product_id);
+    props["SerialNumber"]   = d.serial;
+
+    PlistDict rec;
+    rec["DeviceID"]    = static_cast<int64_t>(d.device_id);
+    rec["MessageType"] = "Attached";
+    rec["Properties"]  = PlistValue(std::move(props));
+    return rec;
 }
 
 } // namespace
@@ -185,6 +200,30 @@ void MuxDaemon::disable_pcap() {
     if (old) old->close();
 }
 
+void MuxDaemon::start_accept_and_hotplug() {
+    running_.store(true);
+    accept_thread_ = std::thread(&MuxDaemon::accept_loop, this);
+
+    hotplug_->start(
+        [this](const DeviceDescriptor& d) {
+            if (d.mode == IDEVICE_MODE_NORMAL) {
+                broadcast_attached(d);
+            }
+        },
+        [this](uint32_t device_id) {
+            {
+                std::lock_guard<std::mutex> lk(sessions_mu_);
+                auto it = sessions_.find(device_id);
+                if (it != sessions_.end()) {
+                    if (it->second) it->second->shutdown();
+                    sessions_.erase(it);
+                }
+            }
+            broadcast_detached(device_id);
+        },
+        150);
+}
+
 bool MuxDaemon::start_tcp(uint16_t host_port) {
     if (running_.load()) return true;
 
@@ -222,29 +261,52 @@ bool MuxDaemon::start_tcp(uint16_t host_port) {
         return false;
     }
 
-    running_.store(true);
-    accept_thread_ = std::thread(&MuxDaemon::accept_loop, this);
-
-    hotplug_->start(
-        [this](const DeviceDescriptor& d) {
-            if (d.mode == IDEVICE_MODE_NORMAL) {
-                broadcast_attached(d);
-            }
-        },
-        [this](uint32_t device_id) {
-            {
-                std::lock_guard<std::mutex> lk(sessions_mu_);
-                auto it = sessions_.find(device_id);
-                if (it != sessions_.end()) {
-                    if (it->second) it->second->shutdown();
-                    sessions_.erase(it);
-                }
-            }
-            broadcast_detached(device_id);
-        },
-        150);
-
+    unix_socket_path_.clear();
+    start_accept_and_hotplug();
     return true;
+}
+
+bool MuxDaemon::start_unix(const std::string& socket_path) {
+#ifdef _WIN32
+    (void)socket_path;
+    return false;
+#else
+    if (running_.load()) return true;
+    if (socket_path.empty()) return false;
+
+    sockaddr_un addr{};
+    if (socket_path.size() >= sizeof(addr.sun_path)) {
+        return false;
+    }
+
+    listen_fd_ = ::socket(AF_UNIX, SOCK_STREAM, 0);
+    if (listen_fd_ < 0) return false;
+
+    ::unlink(socket_path.c_str());
+
+    addr.sun_family = AF_UNIX;
+    std::memcpy(addr.sun_path, socket_path.c_str(), socket_path.size() + 1);
+
+    if (::bind(listen_fd_, reinterpret_cast<sockaddr*>(&addr), sizeof(addr)) < 0) {
+        CLOSE_SOCKET(listen_fd_);
+        listen_fd_ = -1;
+        return false;
+    }
+
+    (void)::chmod(socket_path.c_str(), 0666);
+
+    if (::listen(listen_fd_, 16) < 0) {
+        CLOSE_SOCKET(listen_fd_);
+        listen_fd_ = -1;
+        ::unlink(socket_path.c_str());
+        return false;
+    }
+
+    bound_port_.store(0);
+    unix_socket_path_ = socket_path;
+    start_accept_and_hotplug();
+    return true;
+#endif
 }
 
 void MuxDaemon::stop() {
@@ -265,15 +327,21 @@ void MuxDaemon::stop() {
             CLOSE_SOCKET(listen_fd_);
             listen_fd_ = -1;
         }
+#ifndef _WIN32
+        if (!unix_socket_path_.empty()) {
+            ::unlink(unix_socket_path_.c_str());
+            unix_socket_path_.clear();
+        }
+#endif
         if (accept_thread_.joinable()) {
             accept_thread_.join();
         }
         {
-            std::lock_guard<std::mutex> lk(clients_mu_);
-            for (auto& t : client_threads_) {
-                if (t.joinable()) t.join();
+            std::unique_lock<std::mutex> lk(workers_mu_);
+            for (int fd : active_fds_) {
+                ::shutdown(fd, 2);
             }
-            client_threads_.clear();
+            workers_cv_.wait(lk, [this] { return active_workers_ == 0; });
         }
         {
             std::lock_guard<std::mutex> lk(sessions_mu_);
@@ -284,6 +352,11 @@ void MuxDaemon::stop() {
         }
         disable_pcap();
     }
+}
+
+size_t MuxDaemon::active_worker_count() const {
+    std::lock_guard<std::mutex> lk(workers_mu_);
+    return active_workers_;
 }
 
 void MuxDaemon::scan_devices() {
@@ -327,52 +400,26 @@ std::shared_ptr<MuxSession> MuxDaemon::get_or_open_session(uint32_t device_id) {
 }
 
 std::string MuxDaemon::build_attached_plist(const DeviceDescriptor& d) {
-    std::ostringstream os;
-    os << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-       << "<plist version=\"1.0\"><dict>"
-       << "<key>DeviceID</key><integer>" << d.device_id << "</integer>"
-       << "<key>MessageType</key><string>Attached</string>"
-       << "<key>Properties</key><dict>"
-       << "<key>ConnectionType</key><string>USB</string>"
-       << "<key>DeviceID</key><integer>" << d.device_id << "</integer>"
-       << "<key>ProductID</key><integer>" << d.product_id << "</integer>"
-       << "<key>SerialNumber</key><string>" << d.serial << "</string>"
-       << "</dict></dict></plist>";
-    return os.str();
+    return plist_to_xml(PlistValue(make_device_attached_dict(d)));
 }
 
 std::string MuxDaemon::build_detached_plist(uint32_t device_id) {
-    std::ostringstream os;
-    os << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-       << "<plist version=\"1.0\"><dict>"
-       << "<key>DeviceID</key><integer>" << device_id << "</integer>"
-       << "<key>MessageType</key><string>Detached</string>"
-       << "</dict></plist>";
-    return os.str();
+    PlistDict rec;
+    rec["DeviceID"]    = static_cast<int64_t>(device_id);
+    rec["MessageType"] = "Detached";
+    return plist_to_xml(PlistValue(std::move(rec)));
 }
 
 std::string MuxDaemon::build_list_devices_plist() {
     auto devices = ctx_->enumerate();
-    std::ostringstream os;
-    os << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-       << "<plist version=\"1.0\"><dict>"
-       << "<key>DeviceList</key><array>";
-
+    PlistArray list;
     for (const auto& d : devices) {
         if (d.mode != IDEVICE_MODE_NORMAL) continue;
-        os << "<dict>"
-           << "<key>DeviceID</key><integer>" << d.device_id << "</integer>"
-           << "<key>MessageType</key><string>Attached</string>"
-           << "<key>Properties</key><dict>"
-           << "<key>ConnectionType</key><string>USB</string>"
-           << "<key>DeviceID</key><integer>" << d.device_id << "</integer>"
-           << "<key>ProductID</key><integer>" << d.product_id << "</integer>"
-           << "<key>SerialNumber</key><string>" << d.serial << "</string>"
-           << "</dict></dict>";
+        list.emplace_back(make_device_attached_dict(d));
     }
-
-    os << "</array></dict></plist>";
-    return os.str();
+    PlistDict root;
+    root["DeviceList"] = PlistValue(std::move(list));
+    return plist_to_xml(PlistValue(std::move(root)));
 }
 
 void MuxDaemon::broadcast_attached(const DeviceDescriptor& d) {
@@ -448,7 +495,7 @@ void MuxDaemon::handle_listen_client(int client_fd, bool plist_mode) {
 
 void MuxDaemon::accept_loop() {
     while (running_.load()) {
-        sockaddr_in peer{};
+        sockaddr_storage peer{};
         socklen_t peer_len = sizeof(peer);
         int client_fd = static_cast<int>(
             ::accept(listen_fd_, reinterpret_cast<sockaddr*>(&peer), &peer_len));
@@ -456,16 +503,42 @@ void MuxDaemon::accept_loop() {
             if (!running_.load()) break;
             continue;
         }
-        std::lock_guard<std::mutex> lk(clients_mu_);
-        client_threads_.emplace_back(&MuxDaemon::handle_client, this, client_fd);
+        {
+            std::lock_guard<std::mutex> lk(workers_mu_);
+            if (!running_.load()) {
+                CLOSE_SOCKET(client_fd);
+                break;
+            }
+            ++active_workers_;
+            active_fds_.insert(client_fd);
+        }
+        std::thread([this, client_fd] {
+            handle_client(client_fd);
+        }).detach();
     }
 }
 
 void MuxDaemon::handle_client(int client_fd) {
+    struct WorkerGuard {
+        MuxDaemon* self;
+        int fd;
+        ~WorkerGuard() {
+            CLOSE_SOCKET(fd);
+            std::lock_guard<std::mutex> lk(self->workers_mu_);
+            self->active_fds_.erase(fd);
+            if (self->active_workers_ > 0) {
+                --self->active_workers_;
+            }
+            if (self->active_workers_ == 0) {
+                self->workers_cv_.notify_all();
+            }
+        }
+    } guard{this, client_fd};
+
     uint8_t hdr_buf[usbmuxd_proto::HEADER_SIZE];
 
     while (running_.load()) {
-        if (!recv_exact(client_fd, hdr_buf, sizeof(hdr_buf))) {
+        if (!recv_exact(client_fd, hdr_buf, sizeof(hdr_buf), running_)) {
             break;
         }
 
@@ -481,7 +554,7 @@ void MuxDaemon::handle_client(int client_fd) {
 
         const size_t body_len = hdr.length - usbmuxd_proto::HEADER_SIZE;
         std::vector<uint8_t> body(body_len);
-        if (body_len > 0 && !recv_exact(client_fd, body.data(), body_len)) {
+        if (body_len > 0 && !recv_exact(client_fd, body.data(), body_len, running_)) {
             break;
         }
 
@@ -516,8 +589,10 @@ void MuxDaemon::handle_client(int client_fd) {
 
         if (hdr.version == usbmuxd_proto::VERSION_PLIST &&
             hdr.message == usbmuxd_proto::MSG_PLIST) {
-            std::string xml(reinterpret_cast<const char*>(body.data()), body.size());
-            std::string msg_type = extract_xml_value(xml, "MessageType", "string");
+            auto parsed = plist_parse(body);
+            const PlistValue* mt_val = parsed ? parsed->find("MessageType") : nullptr;
+            const std::string* msg_type_ptr = mt_val ? mt_val->as_string() : nullptr;
+            const std::string msg_type = msg_type_ptr ? *msg_type_ptr : std::string{};
 
             if (msg_type == "Listen") {
                 send_plist_packet(client_fd, hdr.tag,
@@ -527,22 +602,21 @@ void MuxDaemon::handle_client(int client_fd) {
             } else if (msg_type == "ListDevices") {
                 send_plist_packet(client_fd, hdr.tag, build_list_devices_plist());
             } else if (msg_type == "ReadBUID") {
-                send_plist_packet(
-                    client_fd, hdr.tag,
-                    "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-                    "<plist version=\"1.0\"><dict>"
-                    "<key>BUID</key><string>CIDERBUS-HOST-BUID-0001</string>"
-                    "</dict></plist>");
+                PlistDict resp;
+                resp["BUID"] = "CIDERBUS-HOST-BUID-0001";
+                send_plist_packet(client_fd, hdr.tag, plist_to_xml(PlistValue(std::move(resp))));
             } else if (msg_type == "Connect") {
-                std::string dev_str  = extract_xml_value(xml, "DeviceID", "integer");
-                std::string port_str = extract_xml_value(xml, "PortNumber", "integer");
-                if (dev_str.empty() || port_str.empty()) {
+                const PlistValue* dev_val  = parsed->find("DeviceID");
+                const PlistValue* port_val = parsed->find("PortNumber");
+                auto dev_opt  = dev_val  ? dev_val->as_int()  : std::nullopt;
+                auto port_opt = port_val ? port_val->as_int() : std::nullopt;
+                if (!dev_opt || !port_opt || *dev_opt < 0 || *port_opt < 0 || *port_opt > 65535) {
                     send_plist_packet(client_fd, hdr.tag,
                                       make_plist_result(usbmuxd_proto::RESULT_BADCOMMAND));
                     continue;
                 }
-                uint32_t dev_id = static_cast<uint32_t>(std::stoul(dev_str));
-                uint16_t raw_port = static_cast<uint16_t>(std::stoul(port_str));
+                uint32_t dev_id    = static_cast<uint32_t>(*dev_opt);
+                uint16_t raw_port  = static_cast<uint16_t>(*port_opt);
                 uint16_t host_port = ntohs(raw_port);
 
                 auto sess = get_or_open_session(dev_id);
@@ -570,8 +644,6 @@ void MuxDaemon::handle_client(int client_fd) {
             send_binary_result(client_fd, hdr.tag, usbmuxd_proto::RESULT_BADCOMMAND);
         }
     }
-
-    CLOSE_SOCKET(client_fd);
 }
 
 void MuxDaemon::bridge_connection(int client_fd, std::shared_ptr<MuxConnection> usb_conn) {

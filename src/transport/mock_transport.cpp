@@ -157,8 +157,16 @@ private:
             h.rx_seq   = last_host_usb_seq_;
             frame = mux_wire::encode_v2_packet(h, payload);
         }
-        in_packets_.push_back(std::move(frame));
-        rx_cv_.notify_one();
+        if (cfg_.max_bulk_read_chunk > 0 && frame.size() > cfg_.max_bulk_read_chunk) {
+            for (size_t off = 0; off < frame.size(); off += cfg_.max_bulk_read_chunk) {
+                size_t len = std::min(cfg_.max_bulk_read_chunk, frame.size() - off);
+                in_packets_.emplace_back(frame.begin() + static_cast<std::ptrdiff_t>(off),
+                                         frame.begin() + static_cast<std::ptrdiff_t>(off + len));
+            }
+        } else {
+            in_packets_.push_back(std::move(frame));
+        }
+        rx_cv_.notify_all();
     }
 
     void handle_usbmux_host_packet(std::span<const uint8_t> pkt) {
@@ -192,6 +200,10 @@ private:
             negotiated_version_ = reply.major;
             auto vp = mux_wire::encode_version_payload(reply);
             enqueue_mux_reply(mux_wire::PROTO_VERSION, vp, true);
+            if (cfg_.send_proto_setup && negotiated_version_ >= 2) {
+                static const uint8_t kSetupBody[] = {0x07, 0x00, 0x00, 0x00, 0x01, 0x02, 0x03, 0x04};
+                enqueue_mux_reply(mux_wire::PROTO_SETUP, kSetupBody, false);
+            }
             return;
         }
 

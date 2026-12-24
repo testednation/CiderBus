@@ -162,17 +162,20 @@ bool read_file_bytes(const std::string& path, std::vector<uint8_t>& out) {
 
 void print_usage(const char* prog) {
     std::cout
-        << "CiderBus v1.1.0 — Apple Mobile Device USB Driver & USBMux CLI\n\n"
+        << "CiderBus v1.1.1 - Apple Mobile Device USB Driver & USBMux CLI\n\n"
         << "Usage: " << prog << " [options] <command> [args...]\n\n"
         << "Global Options:\n"
         << "  --mock                        Use built-in simulated Normal/Recovery/DFU devices\n"
-        << "  --pcap <file.pcap>            Capture USBMux TCP-over-USB traffic to Wireshark .pcap\n\n"
-        << "Commands:\n"
+        << "  --pcap <file.pcap>            Capture USBMux TCP-over-USB traffic to Wireshark .pcap\n"
+#ifndef _WIN32
+        << "  --unix <socket_path>          Bind daemon to a POSIX Unix domain socket (e.g. /var/run/usbmuxd)\n"
+#endif
+        << "\nCommands:\n"
         << "  list                          Enumerate connected Apple Mobile Devices\n"
         << "  watch                         Watch live USB hotplug attach/detach events\n"
         << "  info <id>                     Query Lockdown device info (model, iOS version, UDID)\n"
         << "  proxy <id> <lport>:<dport>    Forward local TCP port to iDevice port (iproxy)\n"
-        << "  daemon [port]                 Run usbmuxd-compatible TCP server (default: 27015)\n"
+        << "  daemon [port|--unix <path>]   Run usbmuxd-compatible TCP or Unix socket server (default: 27015)\n"
         << "  enter-recovery <id>           Reboot Normal-mode device into Recovery mode\n"
         << "  exit-recovery <id>            Set auto-boot=true, saveenv, and reboot Recovery device\n"
         << "  recovery <id> <cmd>           Send an iBoot command to a Recovery-mode device\n"
@@ -233,6 +236,7 @@ std::shared_ptr<idevice::DriverContext> make_context(bool use_mock) {
 int main(int argc, char** argv) {
     bool use_mock = false;
     std::string pcap_path;
+    std::string unix_path;
     int argi = 1;
 
     while (argi < argc && std::string_view(argv[argi]).starts_with("--")) {
@@ -242,6 +246,9 @@ int main(int argc, char** argv) {
             ++argi;
         } else if (opt == "--pcap" && argi + 1 < argc) {
             pcap_path = argv[argi + 1];
+            argi += 2;
+        } else if (opt == "--unix" && argi + 1 < argc) {
+            unix_path = argv[argi + 1];
             argi += 2;
         } else {
             print_usage(argv[0]);
@@ -414,8 +421,15 @@ int main(int argc, char** argv) {
 
     if (cmd == "daemon") {
         uint16_t port = 27015;
-        if (argi < argc) {
-            port = static_cast<uint16_t>(std::stoul(argv[argi]));
+        while (argi < argc) {
+            std::string_view arg = argv[argi];
+            if (arg == "--unix" && argi + 1 < argc) {
+                unix_path = argv[argi + 1];
+                argi += 2;
+            } else {
+                port = static_cast<uint16_t>(std::stoul(argv[argi]));
+                ++argi;
+            }
         }
         std::signal(SIGINT, signal_handler);
         std::signal(SIGTERM, signal_handler);
@@ -428,13 +442,23 @@ int main(int argc, char** argv) {
                 std::cerr << "Failed to open PCAP file: " << pcap_path << "\n";
             }
         }
-        if (!daemon.start_tcp(port)) {
-            std::cerr << "Failed to bind TCP port " << port << "\n";
-            return 1;
+        if (!unix_path.empty()) {
+            if (!daemon.start_unix(unix_path)) {
+                std::cerr << "Failed to bind Unix domain socket " << unix_path << "\n";
+                return 1;
+            }
+            daemon.scan_devices();
+            std::cout << "CiderBus usbmuxd listening on unix://" << daemon.unix_socket_path()
+                      << " (transport=" << ctx->transport()->name() << ")\n";
+        } else {
+            if (!daemon.start_tcp(port)) {
+                std::cerr << "Failed to bind TCP port " << port << "\n";
+                return 1;
+            }
+            daemon.scan_devices();
+            std::cout << "CiderBus usbmuxd listening on 127.0.0.1:" << daemon.bound_port()
+                      << " (transport=" << ctx->transport()->name() << ")\n";
         }
-        daemon.scan_devices();
-        std::cout << "CiderBus usbmuxd listening on 127.0.0.1:" << daemon.bound_port()
-                  << " (transport=" << ctx->transport()->name() << ")\n";
         while (!g_stop.load()) {
             std::this_thread::sleep_for(std::chrono::milliseconds(100));
         }

@@ -31,6 +31,10 @@ struct MockDeviceConfig {
     std::unordered_map<std::string, std::string> recovery_env;
     /* Start DFU in DFU_ERROR state to test CLRSTATUS recovery */
     bool           dfu_start_in_error = false;
+    /* Optional: fragment USB bulk IN replies into small chunks to test frame reassembly */
+    size_t         max_bulk_read_chunk = 0;
+    /* Optional: emit a PROTO_SETUP (8) packet after USBMux v2 version negotiation */
+    bool           send_proto_setup = false;
 };
 
 struct MockDeviceTelemetry {

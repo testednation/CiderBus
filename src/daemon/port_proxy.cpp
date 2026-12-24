@@ -99,12 +99,17 @@ void PortProxy::stop() {
         if (accept_thread_.joinable()) {
             accept_thread_.join();
         }
-        std::lock_guard<std::mutex> lk(workers_mu_);
-        for (auto& t : workers_) {
-            if (t.joinable()) t.join();
+        std::unique_lock<std::mutex> lk(workers_mu_);
+        for (int fd : active_fds_) {
+            ::shutdown(fd, 2);
         }
-        workers_.clear();
+        workers_cv_.wait(lk, [this] { return active_workers_ == 0; });
     }
+}
+
+size_t PortProxy::active_worker_count() const {
+    std::lock_guard<std::mutex> lk(workers_mu_);
+    return active_workers_;
 }
 
 void PortProxy::accept_loop() {
@@ -116,16 +121,41 @@ void PortProxy::accept_loop() {
             if (!running_.load()) break;
             continue;
         }
-        std::lock_guard<std::mutex> lk(workers_mu_);
-        workers_.emplace_back(&PortProxy::tunnel_client, this, fd);
+        {
+            std::lock_guard<std::mutex> lk(workers_mu_);
+            if (!running_.load()) {
+                CLOSE_SOCKET(fd);
+                break;
+            }
+            ++active_workers_;
+            active_fds_.insert(fd);
+        }
+        std::thread([this, fd] {
+            tunnel_client(fd);
+        }).detach();
     }
 }
 
 void PortProxy::tunnel_client(int client_fd) {
+    struct WorkerGuard {
+        PortProxy* self;
+        int fd;
+        ~WorkerGuard() {
+            CLOSE_SOCKET(fd);
+            std::lock_guard<std::mutex> lk(self->workers_mu_);
+            self->active_fds_.erase(fd);
+            if (self->active_workers_ > 0) {
+                --self->active_workers_;
+            }
+            if (self->active_workers_ == 0) {
+                self->workers_cv_.notify_all();
+            }
+        }
+    } guard{this, client_fd};
+
     idevice_status_t err = IDEVICE_OK;
     auto usb_conn = session_->connect(device_port_, 5000, &err);
     if (!usb_conn) {
-        CLOSE_SOCKET(client_fd);
         return;
     }
 
@@ -181,7 +211,6 @@ void PortProxy::tunnel_client(int client_fd) {
 
     usb_conn->close();
     if (usb_to_tcp.joinable()) usb_to_tcp.join();
-    CLOSE_SOCKET(client_fd);
 }
 
 } // namespace idevice

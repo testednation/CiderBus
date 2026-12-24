@@ -1,12 +1,13 @@
 /**
  * @file lockdown.cpp
- * @brief Clean-room Apple lockdownd protocol client over USBMux (port 62078).
+ * @brief Clean-room Apple lockdownd protocol client over USBMux (port 62078),
+ *        backed by the recursive XML & Binary (bplist00) Plist parser/serializer.
  */
 
 #include "lockdown.hpp"
+#include "plist.hpp"
 
 #include <cstring>
-#include <sstream>
 #include <vector>
 
 namespace idevice {
@@ -25,42 +26,6 @@ inline uint32_t read_be32(const uint8_t* src) {
            (static_cast<uint32_t>(src[1]) << 16) |
            (static_cast<uint32_t>(src[2]) << 8)  |
            static_cast<uint32_t>(src[3]);
-}
-
-std::string xml_escape(std::string_view s) {
-    std::string out;
-    out.reserve(s.size());
-    for (char c : s) {
-        switch (c) {
-        case '&': out += "&amp;"; break;
-        case '<': out += "&lt;"; break;
-        case '>': out += "&gt;"; break;
-        default:  out.push_back(c); break;
-        }
-    }
-    return out;
-}
-
-std::string extract_plist_value(const std::string& xml, const std::string& key) {
-    const std::string needle = "<key>" + key + "</key>";
-    size_t pos = xml.find(needle);
-    if (pos == std::string::npos) return {};
-    pos += needle.size();
-    while (pos < xml.size() && (xml[pos] == ' ' || xml[pos] == '\n' || xml[pos] == '\r' || xml[pos] == '\t')) {
-        ++pos;
-    }
-    if (pos >= xml.size() || xml[pos] != '<') return {};
-
-    if (xml.compare(pos, 7, "<true/>") == 0)  return "true";
-    if (xml.compare(pos, 8, "<false/>") == 0) return "false";
-
-    size_t tag_end = xml.find('>', pos);
-    if (tag_end == std::string::npos) return {};
-    std::string tag = xml.substr(pos + 1, tag_end - pos - 1);
-    std::string close_tag = "</" + tag + ">";
-    size_t close_pos = xml.find(close_tag, tag_end + 1);
-    if (close_pos == std::string::npos) return {};
-    return xml.substr(tag_end + 1, close_pos - (tag_end + 1));
 }
 
 bool recv_exact_mux(MuxConnection& conn, uint8_t* dst, size_t len, uint32_t timeout_ms, idevice_status_t& err) {
@@ -135,16 +100,21 @@ idevice_status_t LockdownClient::rpc_plist(
 }
 
 idevice_status_t LockdownClient::query_type(std::string& out_type, uint32_t timeout_ms) {
-    const std::string req =
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-        "<plist version=\"1.0\"><dict>"
-        "<key>Label</key><string>CiderBus</string>"
-        "<key>Request</key><string>QueryType</string>"
-        "</dict></plist>";
-    std::string resp;
-    idevice_status_t st = rpc_plist(req, resp, timeout_ms);
+    PlistDict req;
+    req["Label"]   = "CiderBus";
+    req["Request"] = "QueryType";
+
+    std::string raw_resp;
+    idevice_status_t st = rpc_plist(plist_to_xml(PlistValue(std::move(req))), raw_resp, timeout_ms);
     if (st != IDEVICE_OK) return st;
-    out_type = extract_plist_value(resp, "Type");
+
+    auto parsed = plist_parse(std::span<const uint8_t>(
+        reinterpret_cast<const uint8_t*>(raw_resp.data()), raw_resp.size()));
+    if (!parsed) return IDEVICE_ERR_PROTOCOL;
+
+    const auto* t = parsed->find("Type");
+    if (!t) return IDEVICE_ERR_PROTOCOL;
+    out_type = t->to_display_string();
     return out_type.empty() ? IDEVICE_ERR_PROTOCOL : IDEVICE_OK;
 }
 
@@ -154,27 +124,23 @@ idevice_status_t LockdownClient::get_value(
     std::string& out_value,
     uint32_t timeout_ms)
 {
-    std::ostringstream os;
-    os << "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-       << "<plist version=\"1.0\"><dict>"
-       << "<key>Label</key><string>CiderBus</string>"
-       << "<key>Request</key><string>GetValue</string>";
-    if (!domain.empty()) {
-        os << "<key>Domain</key><string>" << xml_escape(domain) << "</string>";
-    }
-    if (!key.empty()) {
-        os << "<key>Key</key><string>" << xml_escape(key) << "</string>";
-    }
-    os << "</dict></plist>";
+    PlistDict req;
+    req["Label"]   = "CiderBus";
+    req["Request"] = "GetValue";
+    if (!domain.empty()) req["Domain"] = std::string(domain);
+    if (!key.empty())    req["Key"]    = std::string(key);
 
-    std::string resp;
-    idevice_status_t st = rpc_plist(os.str(), resp, timeout_ms);
+    std::string raw_resp;
+    idevice_status_t st = rpc_plist(plist_to_xml(PlistValue(std::move(req))), raw_resp, timeout_ms);
     if (st != IDEVICE_OK) return st;
 
-    if (!extract_plist_value(resp, "Error").empty()) {
-        return IDEVICE_ERR_PROTOCOL;
-    }
-    out_value = extract_plist_value(resp, "Value");
+    auto parsed = plist_parse(std::span<const uint8_t>(
+        reinterpret_cast<const uint8_t*>(raw_resp.data()), raw_resp.size()));
+    if (!parsed) return IDEVICE_ERR_PROTOCOL;
+    if (parsed->find("Error") != nullptr) return IDEVICE_ERR_PROTOCOL;
+
+    const auto* v = parsed->find("Value");
+    out_value = v ? v->to_display_string() : std::string{};
     return IDEVICE_OK;
 }
 
@@ -202,19 +168,18 @@ idevice_status_t LockdownClient::get_device_info(LockdownDeviceInfo& out_info, u
 }
 
 idevice_status_t LockdownClient::enter_recovery(uint32_t timeout_ms) {
-    const std::string req =
-        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n"
-        "<plist version=\"1.0\"><dict>"
-        "<key>Label</key><string>CiderBus</string>"
-        "<key>Request</key><string>EnterRecovery</string>"
-        "</dict></plist>";
-    std::string resp;
-    idevice_status_t st = rpc_plist(req, resp, timeout_ms);
+    PlistDict req;
+    req["Label"]   = "CiderBus";
+    req["Request"] = "EnterRecovery";
+
+    std::string raw_resp;
+    idevice_status_t st = rpc_plist(plist_to_xml(PlistValue(std::move(req))), raw_resp, timeout_ms);
     if (st != IDEVICE_OK) return st;
-    if (!extract_plist_value(resp, "Error").empty()) {
-        return IDEVICE_ERR_PROTOCOL;
-    }
-    return IDEVICE_OK;
+
+    auto parsed = plist_parse(std::span<const uint8_t>(
+        reinterpret_cast<const uint8_t*>(raw_resp.data()), raw_resp.size()));
+    if (!parsed) return IDEVICE_ERR_PROTOCOL;
+    return parsed->find("Error") ? IDEVICE_ERR_PROTOCOL : IDEVICE_OK;
 }
 
 } // namespace idevice

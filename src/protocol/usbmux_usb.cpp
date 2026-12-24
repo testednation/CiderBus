@@ -187,8 +187,8 @@ idevice_status_t MuxConnection::send(
             std::unique_lock<std::mutex> lk(mu_);
             auto can_send = [&] {
                 if (state_ != State::Established && state_ != State::PeerClosed) return true;
-                uint32_t in_flight = tx_seq_ - tx_acked_;
-                return in_flight < tx_peer_win_;
+                int32_t in_flight = static_cast<int32_t>(tx_seq_ - tx_acked_);
+                return in_flight < static_cast<int32_t>(tx_peer_win_);
             };
             if (!cv_.wait_until(lk, deadline, can_send)) {
                 return out_sent > 0 ? IDEVICE_OK : IDEVICE_ERR_TIMEOUT;
@@ -196,8 +196,9 @@ idevice_status_t MuxConnection::send(
             if (state_ == State::Reset)  return IDEVICE_ERR_CONN_RESET;
             if (state_ == State::Closed) return IDEVICE_ERR_CLOSED;
 
-            uint32_t in_flight = tx_seq_ - tx_acked_;
-            uint32_t avail = (tx_peer_win_ > in_flight) ? (tx_peer_win_ - in_flight) : 0u;
+            int32_t in_flight = static_cast<int32_t>(tx_seq_ - tx_acked_);
+            uint32_t inflight_u = (in_flight > 0) ? static_cast<uint32_t>(in_flight) : 0u;
+            uint32_t avail = (tx_peer_win_ > inflight_u) ? (tx_peer_win_ - inflight_u) : 0u;
             if (avail == 0) continue;
 
             chunk_len = std::min({
@@ -631,91 +632,135 @@ void MuxSession::reader_loop() {
 
 void MuxSession::handle_incoming_packet(std::span<const uint8_t> packet) {
     /*
-     * A USB bulk read may contain one or more concatenated USBMux frames.
-     * Version reply is always v1 framed before switching to v2, or v2 framed
-     * once proto_version_ == 2.
+     * Append incoming bulk transfer bytes into rx_accum_ so USBMux frames
+     * split across multiple USB bulk transfers (or multiple frames coalesced
+     * into one bulk transfer) are reassembled cleanly without data loss.
      */
-    size_t offset = 0;
-    while (offset < packet.size()) {
-        auto rem = packet.subspan(offset);
-        mux_wire::MuxHeader hdr{};
-        size_t hdr_len = 0;
+    rx_accum_.insert(rx_accum_.end(), packet.begin(), packet.end());
 
-        bool decoded = false;
-        if (proto_version_.load() == 2 && rem.size() >= mux_wire::V2_HEADER_SIZE) {
-            decoded = mux_wire::decode_v2_header(rem, hdr);
-            if (decoded) {
-                hdr_len = mux_wire::V2_HEADER_SIZE;
-                usb_rx_seq_.store(hdr.tx_seq);
+    while (rx_accum_.size() >= mux_wire::V1_HEADER_SIZE) {
+        const uint8_t* p = rx_accum_.data();
+        const uint32_t proto = (static_cast<uint32_t>(p[0]) << 24) |
+                               (static_cast<uint32_t>(p[1]) << 16) |
+                               (static_cast<uint32_t>(p[2]) << 8)  |
+                               static_cast<uint32_t>(p[3]);
+        const uint32_t total_len = (static_cast<uint32_t>(p[4]) << 24) |
+                                   (static_cast<uint32_t>(p[5]) << 16) |
+                                   (static_cast<uint32_t>(p[6]) << 8)  |
+                                   static_cast<uint32_t>(p[7]);
+
+        bool use_v2 = false;
+        size_t hdr_len = mux_wire::V1_HEADER_SIZE;
+
+        if (proto_version_.load() == 2) {
+            if (rx_accum_.size() < mux_wire::V2_HEADER_SIZE) {
+                /* Wait for rest of 16-byte v2 header unless clearly a v1 VERSION packet */
+                if (proto != mux_wire::PROTO_VERSION) {
+                    break;
+                }
+            } else {
+                const uint32_t magic = (static_cast<uint32_t>(p[8]) << 24)  |
+                                       (static_cast<uint32_t>(p[9]) << 16)  |
+                                       (static_cast<uint32_t>(p[10]) << 8)  |
+                                       static_cast<uint32_t>(p[11]);
+                if (magic == mux_wire::V2_MAGIC) {
+                    use_v2 = true;
+                    hdr_len = mux_wire::V2_HEADER_SIZE;
+                }
             }
         }
-        if (!decoded) {
-            decoded = mux_wire::decode_v1_header(rem, hdr);
-            if (decoded) {
-                hdr_len = mux_wire::V1_HEADER_SIZE;
-            }
-        }
-        if (!decoded || hdr.length < hdr_len) {
+
+        /* Validate frame length to guard against corrupt bus data */
+        if (total_len < hdr_len || total_len > 1024u * 1024u) {
+            rx_accum_.clear();
             break;
         }
 
-        auto payload = rem.subspan(hdr_len, hdr.length - hdr_len);
+        /* Partial frame: keep in rx_accum_ and await next bulk_read */
+        if (rx_accum_.size() < total_len) {
+            break;
+        }
 
-        if (hdr.protocol == mux_wire::PROTO_VERSION) {
-            mux_wire::VersionPayload vp{};
-            if (mux_wire::decode_version_payload(payload, vp)) {
-                if (vp.major == 2 || vp.major == 1) {
-                    proto_version_.store(vp.major);
-                    {
-                        std::lock_guard<std::mutex> lk(handshake_mu_);
-                        handshake_done_ = true;
-                        handshake_ok_   = true;
-                    }
-                    handshake_cv_.notify_all();
-                } else {
-                    {
-                        std::lock_guard<std::mutex> lk(handshake_mu_);
-                        handshake_done_ = true;
-                        handshake_ok_   = false;
-                    }
-                    handshake_cv_.notify_all();
+        mux_wire::MuxHeader hdr{};
+        bool decoded = use_v2
+            ? mux_wire::decode_v2_header(std::span<const uint8_t>(rx_accum_.data(), total_len), hdr)
+            : mux_wire::decode_v1_header(std::span<const uint8_t>(rx_accum_.data(), total_len), hdr);
+
+        if (decoded) {
+            if (use_v2) {
+                usb_rx_seq_.store(hdr.tx_seq);
+            }
+            auto payload = std::span<const uint8_t>(rx_accum_.data() + hdr_len, total_len - hdr_len);
+            dispatch_complete_frame(hdr, payload);
+        }
+
+        rx_accum_.erase(rx_accum_.begin(), rx_accum_.begin() + static_cast<ptrdiff_t>(total_len));
+    }
+}
+
+void MuxSession::dispatch_complete_frame(
+    const mux_wire::MuxHeader& hdr,
+    std::span<const uint8_t> payload)
+{
+    if (hdr.protocol == mux_wire::PROTO_VERSION) {
+        mux_wire::VersionPayload vp{};
+        if (mux_wire::decode_version_payload(payload, vp)) {
+            if (vp.major == 2 || vp.major == 1) {
+                proto_version_.store(vp.major);
+                {
+                    std::lock_guard<std::mutex> lk(handshake_mu_);
+                    handshake_done_ = true;
+                    handshake_ok_   = true;
                 }
+                handshake_cv_.notify_all();
+            } else {
+                {
+                    std::lock_guard<std::mutex> lk(handshake_mu_);
+                    handshake_done_ = true;
+                    handshake_ok_   = false;
+                }
+                handshake_cv_.notify_all();
             }
-        } else if (hdr.protocol == mux_wire::PROTO_TCP) {
-            {
-                std::lock_guard<std::mutex> lk(pcap_mu_);
-                if (pcap_) pcap_->write_tcp_segment(false, payload);
-            }
-            mux_wire::TcpHeader tcp{};
-            if (mux_wire::decode_tcp_header(payload, tcp)) {
-                const size_t tcp_hdr_bytes = static_cast<size_t>((tcp.off >> 4) & 0x0Fu) * 4u;
-                if (tcp_hdr_bytes >= mux_wire::TCP_HEADER_SIZE && tcp_hdr_bytes <= payload.size()) {
-                    auto tcp_data = payload.subspan(tcp_hdr_bytes);
-                    std::shared_ptr<MuxConnection> conn;
-                    {
-                        std::lock_guard<std::mutex> lk(conn_mu_);
-                        auto it = connections_.find(tcp.dport);
-                        if (it != connections_.end()) {
-                            conn = it->second;
-                        }
+        }
+    } else if (hdr.protocol == mux_wire::PROTO_SETUP) {
+        /*
+         * iOS 13+ may send USBMux v2 PROTO_SETUP (8) plist frames (e.g.
+         * device setup / link properties). Track receipt cleanly so sequence
+         * counters stay synchronized and subsequent TCP frames never stall.
+         */
+        setup_packets_received_.fetch_add(1);
+    } else if (hdr.protocol == mux_wire::PROTO_TCP) {
+        {
+            std::lock_guard<std::mutex> lk(pcap_mu_);
+            if (pcap_) pcap_->write_tcp_segment(false, payload);
+        }
+        mux_wire::TcpHeader tcp{};
+        if (mux_wire::decode_tcp_header(payload, tcp)) {
+            const size_t tcp_hdr_bytes = static_cast<size_t>((tcp.off >> 4) & 0x0Fu) * 4u;
+            if (tcp_hdr_bytes >= mux_wire::TCP_HEADER_SIZE && tcp_hdr_bytes <= payload.size()) {
+                auto tcp_data = payload.subspan(tcp_hdr_bytes);
+                std::shared_ptr<MuxConnection> conn;
+                {
+                    std::lock_guard<std::mutex> lk(conn_mu_);
+                    auto it = connections_.find(tcp.dport);
+                    if (it != connections_.end()) {
+                        conn = it->second;
                     }
-                    if (conn) {
-                        conn->on_tcp_segment(tcp, tcp_data);
-                    } else if (!(tcp.flags & mux_wire::TCP_RST)) {
-                        /* Unsolicited segment for unknown port: reply RST */
-                        mux_wire::TcpHeader rst{};
-                        rst.sport = tcp.dport;
-                        rst.dport = tcp.sport;
-                        rst.seq   = tcp.ack;
-                        rst.ack   = tcp.seq + static_cast<uint32_t>(tcp_data.size());
-                        rst.flags = mux_wire::TCP_RST | mux_wire::TCP_ACK;
-                        send_tcp_packet(rst, {});
-                    }
+                }
+                if (conn) {
+                    conn->on_tcp_segment(tcp, tcp_data);
+                } else if (!(tcp.flags & mux_wire::TCP_RST)) {
+                    /* Unsolicited segment for unknown port: reply RST */
+                    mux_wire::TcpHeader rst{};
+                    rst.sport = tcp.dport;
+                    rst.dport = tcp.sport;
+                    rst.seq   = tcp.ack;
+                    rst.ack   = tcp.seq + static_cast<uint32_t>(tcp_data.size());
+                    rst.flags = mux_wire::TCP_RST | mux_wire::TCP_ACK;
+                    send_tcp_packet(rst, {});
                 }
             }
         }
-
-        offset += hdr.length;
     }
 }
 

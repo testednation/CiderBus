@@ -160,6 +160,7 @@ public:
     const DeviceDescriptor& descriptor() const noexcept { return usb_->descriptor(); }
     uint32_t protocol_version() const noexcept { return proto_version_.load(); }
     bool is_alive() const noexcept { return running_.load(); }
+    uint32_t setup_packets_received() const noexcept { return setup_packets_received_.load(); }
 
     void set_pcap_writer(std::shared_ptr<PcapWriter> pcap);
 
@@ -178,6 +179,7 @@ private:
     idevice_status_t start_and_handshake(uint32_t timeout_ms);
     void reader_loop();
     void handle_incoming_packet(std::span<const uint8_t> packet);
+    void dispatch_complete_frame(const mux_wire::MuxHeader& hdr, std::span<const uint8_t> payload);
 
     idevice_status_t send_usb_mux_packet(
         uint32_t protocol,
@@ -195,6 +197,9 @@ private:
     std::atomic<uint32_t> proto_version_{1};
     std::atomic<uint16_t> usb_tx_seq_{0};
     std::atomic<uint16_t> usb_rx_seq_{0};
+    std::atomic<uint32_t> setup_packets_received_{0};
+
+    std::vector<uint8_t>  rx_accum_;
 
     std::mutex tx_mu_;
     std::mutex pcap_mu_;
