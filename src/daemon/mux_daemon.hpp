@@ -1,0 +1,100 @@
+/**
+ * @file mux_daemon.hpp
+ * @brief Local usbmuxd-compatible TCP/Unix socket server bridging local
+ *        clients (like libimobiledevice or iTunes-compatible tools) to
+ *        USB-connected Apple Mobile Devices.
+ */
+
+#pragma once
+
+#include <atomic>
+#include <cstdint>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <thread>
+#include <unordered_map>
+#include <vector>
+
+#include "idevice/idevice_driver.hpp"
+#include "../protocol/usbmux_usb.hpp"
+
+namespace idevice {
+
+namespace usbmuxd_proto {
+
+/* Little-endian local usbmuxd socket header (16 bytes) */
+constexpr uint32_t HEADER_SIZE        = 16;
+constexpr uint32_t VERSION_BINARY     = 0;
+constexpr uint32_t VERSION_PLIST      = 1;
+
+constexpr uint32_t MSG_RESULT         = 1;
+constexpr uint32_t MSG_CONNECT        = 2;
+constexpr uint32_t MSG_LISTEN         = 3;
+constexpr uint32_t MSG_DEVICE_ADD     = 4;
+constexpr uint32_t MSG_DEVICE_REMOVE  = 5;
+constexpr uint32_t MSG_PLIST          = 8;
+
+constexpr uint32_t RESULT_OK          = 0;
+constexpr uint32_t RESULT_BADCOMMAND  = 1;
+constexpr uint32_t RESULT_BADDEV      = 2;
+constexpr uint32_t RESULT_CONNREFUSED = 3;
+constexpr uint32_t RESULT_BADVERSION  = 6;
+
+struct PacketHeader {
+    uint32_t length  = 0;
+    uint32_t version = 0;
+    uint32_t message = 0;
+    uint32_t tag     = 0;
+};
+
+} // namespace usbmuxd_proto
+
+/**
+ * Multi-device USBMux daemon exposing the standard Apple Mobile Device Service
+ * local TCP listener (default 127.0.0.1:27015, or ephemeral port 0 for testing).
+ */
+class MuxDaemon {
+public:
+    explicit MuxDaemon(std::shared_ptr<DriverContext> ctx);
+    ~MuxDaemon();
+
+    MuxDaemon(const MuxDaemon&) = delete;
+    MuxDaemon& operator=(const MuxDaemon&) = delete;
+
+    /**
+     * Starts listening on loopback TCP (host_port == 0 picks an ephemeral port).
+     * Returns true on success; bound_port() returns the actual listening port.
+     */
+    bool start_tcp(uint16_t host_port = 27015);
+    void stop();
+
+    uint16_t bound_port() const noexcept { return bound_port_.load(); }
+    bool is_running() const noexcept { return running_.load(); }
+
+    /** Refreshes active USB sessions against transport->enumerate(). */
+    void scan_devices();
+
+private:
+    void accept_loop();
+    void handle_client(int client_fd);
+    void bridge_connection(int client_fd, std::shared_ptr<MuxConnection> usb_conn);
+
+    std::shared_ptr<MuxSession> get_or_open_session(uint32_t device_id);
+    std::string build_list_devices_plist();
+
+    std::shared_ptr<DriverContext> ctx_;
+    std::atomic<bool>     running_{false};
+    std::atomic<uint16_t> bound_port_{0};
+    int                   listen_fd_ = -1;
+
+    std::thread accept_thread_;
+
+    std::mutex sessions_mu_;
+    std::unordered_map<uint32_t, std::shared_ptr<MuxSession>> sessions_;
+
+    std::mutex clients_mu_;
+    std::vector<std::thread> client_threads_;
+};
+
+} // namespace idevice

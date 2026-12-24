@@ -1,0 +1,174 @@
+;
+; idevice_driver.iss
+; Dual-Architecture (x86 / x64) Inno Setup Installer for:
+;   Apple Mobile Device OSS USB Driver (usbaapl_oss.sys) & USBMux Stack
+;
+; Compatible with Inno Setup 6.x (ISCC.exe)
+;
+
+#define MyAppName      "Apple Mobile Device OSS Driver"
+#define MyAppVersion   "1.0.0"
+#define MyAppPublisher "Open Source iDevice Driver Project"
+#define MyAppExeName   "idevice-usbmuxd.exe"
+
+#ifndef StageDir
+  #define StageDir "..\dist"
+#endif
+
+[Setup]
+AppId={{8D53282F-7799-4E19-AAE3-D72CEE7F55B4}
+AppName={#MyAppName}
+AppVersion={#MyAppVersion}
+AppVerName={#MyAppName} {#MyAppVersion}
+AppPublisher={#MyAppPublisher}
+DefaultDirName={autopf}\iDeviceDriver
+DefaultGroupName={#MyAppName}
+AllowNoIcons=yes
+LicenseFile=LICENSE.txt
+OutputDir=..\dist\installer
+OutputBaseFilename=idevice-driver-{#MyAppVersion}-x86-x64-setup
+Compression=lzma2/max
+SolidCompression=yes
+WizardStyle=modern
+PrivilegesRequired=admin
+; Install 64-bit native binaries into Program Files on x64 Windows,
+; and 32-bit native binaries into Program Files on x86 Windows.
+ArchitecturesInstallIn64BitMode=x64
+ChangesEnvironment=yes
+UninstallDisplayName={#MyAppName} {#MyAppVersion}
+
+[Languages]
+Name: "english"; MessagesFile: "compiler:Default.isl"
+
+[Types]
+Name: "full";    Description: "Full installation (Runtime + Kernel Driver + C/C++ SDK)"
+Name: "compact"; Description: "Runtime & Kernel Driver only"
+Name: "custom";  Description: "Custom installation"; Flags: iscustom
+
+[Components]
+Name: "core";    Description: "Core USBMux Service, CLI & Native DLL (auto-detects x86/x64)"; Types: full compact custom; Flags: fixed
+Name: "driver";  Description: "Windows Kernel-Mode USB Driver (usbaapl_oss.sys + INF, x86/x64)"; Types: full compact custom
+Name: "sdk";     Description: "C11 / C++20 Development SDK (Headers & Libraries)"; Types: full
+Name: "sdk\x86"; Description: "32-bit (x86) Libraries & DLL"; Types: full
+Name: "sdk\x64"; Description: "64-bit (x64) Libraries & DLL"; Types: full; Check: Is64BitInstallMode
+
+[Tasks]
+Name: "addpath";        Description: "Add {app}\bin to the system PATH environment variable"; GroupDescription: "System Integration:"
+Name: "installservice"; Description: "Register & start AppleMobileDeviceOSS Windows Service (port 27015)"; GroupDescription: "System Integration:"; Flags: unchecked
+Name: "installdriver";  Description: "Stage/Install usbaapl_oss.sys USB driver via pnputil (requires test-signing or WHQL)"; GroupDescription: "Driver Installation:"; Components: driver; Flags: unchecked
+
+[Files]
+; --- Native x64 Runtime (installed on 64-bit Windows) ---
+Source: "{#StageDir}\win-x64\bin\idevice-usbmuxd.exe"; DestDir: "{app}\bin"; Components: core; Flags: ignoreversion; Check: Is64BitInstallMode
+Source: "{#StageDir}\win-x64\bin\idevice_driver.dll";  DestDir: "{app}\bin"; Components: core; Flags: ignoreversion; Check: Is64BitInstallMode
+
+; --- Native x86 Runtime (installed on 32-bit Windows) ---
+Source: "{#StageDir}\win-x86\bin\idevice-usbmuxd.exe"; DestDir: "{app}\bin"; Components: core; Flags: ignoreversion; Check: not Is64BitInstallMode
+Source: "{#StageDir}\win-x86\bin\idevice_driver.dll";  DestDir: "{app}\bin"; Components: core; Flags: ignoreversion; Check: not Is64BitInstallMode
+
+; --- Documentation ---
+Source: "..\README.md";           DestDir: "{app}"; Flags: ignoreversion
+Source: "LICENSE.txt";            DestDir: "{app}"; Flags: ignoreversion
+
+; --- Compiled Windows WDM Kernel Driver (x64 on 64-bit, x86 on 32-bit) ---
+Source: "..\driver\windows\wdm\usbaapl_oss.inf";       DestDir: "{app}\driver"; Components: driver; Flags: ignoreversion
+Source: "{#StageDir}\win-x64\driver\usbaapl_oss.sys";  DestDir: "{app}\driver"; Components: driver; Flags: ignoreversion; Check: Is64BitInstallMode
+Source: "{#StageDir}\win-x86\driver\usbaapl_oss.sys";  DestDir: "{app}\driver"; Components: driver; Flags: ignoreversion; Check: not Is64BitInstallMode
+
+; Test-signing public certificate (when test-signed build is staged)
+#if FileExists(StageDir + "\certs\usbaapl_oss_test.cer")
+Source: "{#StageDir}\certs\usbaapl_oss_test.cer";      DestDir: "{app}\driver"; Components: driver; Flags: ignoreversion
+#endif
+
+; --- Kernel Driver Sources (WDM + WDK KMDF) ---
+Source: "..\driver\windows\wdm\usbaapl_wdm.h";         DestDir: "{app}\driver\src\wdm";  Components: driver; Flags: ignoreversion
+Source: "..\driver\windows\wdm\usbaapl_wdm.c";         DestDir: "{app}\driver\src\wdm";  Components: driver; Flags: ignoreversion
+Source: "..\driver\windows\usbaapl_oss.inf";           DestDir: "{app}\driver\src\kmdf"; Components: driver; Flags: ignoreversion
+Source: "..\driver\windows\usbaapl_oss.vcxproj";       DestDir: "{app}\driver\src\kmdf"; Components: driver; Flags: ignoreversion
+Source: "..\driver\windows\driver.h";                  DestDir: "{app}\driver\src\kmdf"; Components: driver; Flags: ignoreversion
+Source: "..\driver\windows\driver.c";                  DestDir: "{app}\driver\src\kmdf"; Components: driver; Flags: ignoreversion
+Source: "..\driver\windows\device.c";                  DestDir: "{app}\driver\src\kmdf"; Components: driver; Flags: ignoreversion
+Source: "..\driver\windows\io.c";                      DestDir: "{app}\driver\src\kmdf"; Components: driver; Flags: ignoreversion
+
+; --- C11 / C++20 SDK Headers ---
+Source: "..\include\idevice\*.h";   DestDir: "{app}\sdk\include\idevice"; Components: sdk; Flags: ignoreversion
+Source: "..\include\idevice\*.hpp"; DestDir: "{app}\sdk\include\idevice"; Components: sdk; Flags: ignoreversion
+
+; --- SDK 32-bit (x86) Artifacts ---
+Source: "{#StageDir}\win-x86\bin\idevice_driver.dll";       DestDir: "{app}\sdk\x86\bin"; Components: sdk\x86; Flags: ignoreversion
+Source: "{#StageDir}\win-x86\lib\libidevice_driver.a";      DestDir: "{app}\sdk\x86\lib"; Components: sdk\x86; Flags: ignoreversion
+Source: "{#StageDir}\win-x86\lib\libidevice_driver.dll.a";  DestDir: "{app}\sdk\x86\lib"; Components: sdk\x86; Flags: ignoreversion
+
+; --- SDK 64-bit (x64) Artifacts ---
+Source: "{#StageDir}\win-x64\bin\idevice_driver.dll";       DestDir: "{app}\sdk\x64\bin"; Components: sdk\x64; Flags: ignoreversion
+Source: "{#StageDir}\win-x64\lib\libidevice_driver.a";      DestDir: "{app}\sdk\x64\lib"; Components: sdk\x64; Flags: ignoreversion
+Source: "{#StageDir}\win-x64\lib\libidevice_driver.dll.a";  DestDir: "{app}\sdk\x64\lib"; Components: sdk\x64; Flags: ignoreversion
+
+[Icons]
+Name: "{group}\Start USBMux Daemon (Port 27015)"; Filename: "{app}\bin\{#MyAppExeName}"; Parameters: "daemon 27015"; WorkingDir: "{app}\bin"
+Name: "{group}\List Connected iDevices";          Filename: "{cmd}"; Parameters: "/k """"{app}\bin\{#MyAppExeName}"" list"""; WorkingDir: "{app}\bin"
+Name: "{group}\Documentation (README)";           Filename: "{app}\README.md"
+Name: "{group}\{cm:UninstallProgram,{#MyAppName}}"; Filename: "{uninstallexe}"
+
+[Run]
+Filename: "{app}\bin\{#MyAppExeName}"; Parameters: "install-service"; StatusMsg: "Registering AppleMobileDeviceOSS Windows Service..."; Flags: runhidden waituntilterminated; Tasks: installservice
+Filename: "{sys}\sc.exe"; Parameters: "start AppleMobileDeviceOSS"; StatusMsg: "Starting AppleMobileDeviceOSS Windows Service..."; Flags: runhidden waituntilterminated; Tasks: installservice
+Filename: "{sys}\pnputil.exe"; Parameters: "/add-driver ""{app}\driver\usbaapl_oss.inf"" /install"; StatusMsg: "Installing Apple Mobile Device OSS USB Driver..."; Flags: runhidden waituntilterminated; Tasks: installdriver
+
+[UninstallRun]
+Filename: "{app}\bin\{#MyAppExeName}"; Parameters: "uninstall-service"; Flags: runhidden waituntilterminated; RunOnceId: "UninstallUsbmuxService"
+Filename: "{sys}\taskkill.exe"; Parameters: "/F /IM {#MyAppExeName}"; Flags: runhidden; RunOnceId: "StopUsbmuxDaemon"
+
+[Code]
+const
+  EnvKey = 'SYSTEM\CurrentControlSet\Control\Session Manager\Environment';
+
+procedure AddToSystemPath(NewDir: String);
+var
+  Paths: String;
+begin
+  if not RegQueryStringValue(HKEY_LOCAL_MACHINE, EnvKey, 'Path', Paths) then
+    Paths := '';
+
+  if Pos(';' + UpperCase(NewDir) + ';', ';' + UpperCase(Paths) + ';') = 0 then
+  begin
+    if (Length(Paths) > 0) and (Paths[Length(Paths)] <> ';') then
+      Paths := Paths + ';';
+    Paths := Paths + NewDir;
+    RegWriteExpandStringValue(HKEY_LOCAL_MACHINE, EnvKey, 'Path', Paths);
+  end;
+end;
+
+procedure RemoveFromSystemPath(TargetDir: String);
+var
+  Paths, UpperPaths, UpperTarget: String;
+  P, Len: Integer;
+begin
+  if not RegQueryStringValue(HKEY_LOCAL_MACHINE, EnvKey, 'Path', Paths) then
+    Exit;
+
+  UpperPaths := ';' + UpperCase(Paths) + ';';
+  UpperTarget := ';' + UpperCase(TargetDir) + ';';
+  P := Pos(UpperTarget, UpperPaths);
+  if P > 0 then
+  begin
+    Len := Length(TargetDir);
+    if P = 1 then
+      Delete(Paths, 1, Len + 1)
+    else
+      Delete(Paths, P - 1, Len + 1);
+    RegWriteExpandStringValue(HKEY_LOCAL_MACHINE, EnvKey, 'Path', Paths);
+  end;
+end;
+
+procedure CurStepChanged(CurStep: TSetupStep);
+begin
+  if (CurStep = ssPostInstall) and WizardIsTaskSelected('addpath') then
+    AddToSystemPath(ExpandConstant('{app}\bin'));
+end;
+
+procedure CurUninstallStepChanged(CurUninstallStep: TUninstallStep);
+begin
+  if CurUninstallStep = usPostUninstall then
+    RemoveFromSystemPath(ExpandConstant('{app}\bin'));
+end;

@@ -1,0 +1,9 @@
+build/
+build-*/
+dist/certs/*.key
+*.signed
+*.o
+*.obj
+*.user
+*.suo
+.vs/

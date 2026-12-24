@@ -1,0 +1,4 @@
+#ifndef IDEVICE_WDK_SYNTAX_SHIM_USBDLIB_H
+#define IDEVICE_WDK_SYNTAX_SHIM_USBDLIB_H
+#include "usb.h"
+#endif

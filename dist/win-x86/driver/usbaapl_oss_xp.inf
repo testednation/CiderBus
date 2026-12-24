@@ -1,0 +1,91 @@
+;
+; usbaapl_oss_xp.inf (Windows XP SP3 x86 / XP x64 through Windows 11 WDM Driver)
+; Clean-room Windows WDM USB Driver for Apple Mobile Devices
+; Uses Class=USB ({36FC9E60-C465-11CF-8056-444553540000}) for native Windows XP compatibility.
+;
+
+[Version]
+Signature   = "$WINDOWS NT$"
+Class       = USB
+ClassGUID   = {36FC9E60-C465-11CF-8056-444553540000}
+Provider    = %ManufacturerName%
+DriverVer   = 12/23/2026,1.0.0.0
+
+[DestinationDirs]
+DefaultDestDir = 12
+
+[SourceDisksNames]
+1 = %DiskName%,,,""
+
+[SourceDisksFiles]
+usbaapl_oss.sys = 1,,
+
+[Manufacturer]
+%ManufacturerName% = Standard,NTx86,NTamd64
+
+; --- Windows XP / Vista / 7 / 10 / 11 x86 (32-bit) Hardware IDs ---
+[Standard.NTx86]
+%AppleNormal.DeviceDesc%   = UsbAaplOss_Install, USB\VID_05AC&PID_1290
+%AppleNormal.DeviceDesc%   = UsbAaplOss_Install, USB\VID_05AC&PID_1291
+%AppleNormal.DeviceDesc%   = UsbAaplOss_Install, USB\VID_05AC&PID_1292
+%AppleNormal.DeviceDesc%   = UsbAaplOss_Install, USB\VID_05AC&PID_1294
+%AppleNormal.DeviceDesc%   = UsbAaplOss_Install, USB\VID_05AC&PID_1297
+%AppleNormal.DeviceDesc%   = UsbAaplOss_Install, USB\VID_05AC&PID_129A
+%AppleNormal.DeviceDesc%   = UsbAaplOss_Install, USB\VID_05AC&PID_12A0
+%AppleNormal.DeviceDesc%   = UsbAaplOss_Install, USB\VID_05AC&PID_12A8
+%AppleNormal.DeviceDesc%   = UsbAaplOss_Install, USB\VID_05AC&PID_12A8&MI_00
+%AppleNormal.DeviceDesc%   = UsbAaplOss_Install, USB\VID_05AC&PID_12A8&MI_01
+%AppleNormal.DeviceDesc%   = UsbAaplOss_Install, USB\VID_05AC&PID_12AB
+%AppleRecovery.DeviceDesc% = UsbAaplOss_Install, USB\VID_05AC&PID_1280
+%AppleRecovery.DeviceDesc% = UsbAaplOss_Install, USB\VID_05AC&PID_1281
+%AppleRecovery.DeviceDesc% = UsbAaplOss_Install, USB\VID_05AC&PID_1282
+%AppleRecovery.DeviceDesc% = UsbAaplOss_Install, USB\VID_05AC&PID_1283
+%AppleDfu.DeviceDesc%      = UsbAaplOss_Install, USB\VID_05AC&PID_1222
+%AppleDfu.DeviceDesc%      = UsbAaplOss_Install, USB\VID_05AC&PID_1227
+%AppleDfu.DeviceDesc%      = UsbAaplOss_Install, USB\VID_05AC&PID_1881
+
+; --- Windows XP x64 / Vista / 7 / 10 / 11 x64 (64-bit) Hardware IDs ---
+[Standard.NTamd64]
+%AppleNormal.DeviceDesc%   = UsbAaplOss_Install, USB\VID_05AC&PID_1290
+%AppleNormal.DeviceDesc%   = UsbAaplOss_Install, USB\VID_05AC&PID_1291
+%AppleNormal.DeviceDesc%   = UsbAaplOss_Install, USB\VID_05AC&PID_1292
+%AppleNormal.DeviceDesc%   = UsbAaplOss_Install, USB\VID_05AC&PID_1294
+%AppleNormal.DeviceDesc%   = UsbAaplOss_Install, USB\VID_05AC&PID_1297
+%AppleNormal.DeviceDesc%   = UsbAaplOss_Install, USB\VID_05AC&PID_129A
+%AppleNormal.DeviceDesc%   = UsbAaplOss_Install, USB\VID_05AC&PID_12A0
+%AppleNormal.DeviceDesc%   = UsbAaplOss_Install, USB\VID_05AC&PID_12A8
+%AppleNormal.DeviceDesc%   = UsbAaplOss_Install, USB\VID_05AC&PID_12A8&MI_00
+%AppleNormal.DeviceDesc%   = UsbAaplOss_Install, USB\VID_05AC&PID_12A8&MI_01
+%AppleNormal.DeviceDesc%   = UsbAaplOss_Install, USB\VID_05AC&PID_12AB
+%AppleRecovery.DeviceDesc% = UsbAaplOss_Install, USB\VID_05AC&PID_1280
+%AppleRecovery.DeviceDesc% = UsbAaplOss_Install, USB\VID_05AC&PID_1281
+%AppleRecovery.DeviceDesc% = UsbAaplOss_Install, USB\VID_05AC&PID_1282
+%AppleRecovery.DeviceDesc% = UsbAaplOss_Install, USB\VID_05AC&PID_1283
+%AppleDfu.DeviceDesc%      = UsbAaplOss_Install, USB\VID_05AC&PID_1222
+%AppleDfu.DeviceDesc%      = UsbAaplOss_Install, USB\VID_05AC&PID_1227
+%AppleDfu.DeviceDesc%      = UsbAaplOss_Install, USB\VID_05AC&PID_1881
+
+[UsbAaplOss_Install.NT]
+CopyFiles = Drivers_Dir
+
+[Drivers_Dir]
+usbaapl_oss.sys
+
+[UsbAaplOss_Install.NT.Services]
+AddService = usbaapl_oss,%SPSVCINST_ASSOCSERVICE%,UsbAaplOss_Service_Inst
+
+[UsbAaplOss_Service_Inst]
+DisplayName    = %UsbAaplOss.SVCDESC%
+ServiceType    = 1               ; SERVICE_KERNEL_DRIVER
+StartType      = 3               ; SERVICE_DEMAND_START
+ErrorControl   = 1               ; SERVICE_ERROR_NORMAL
+ServiceBinary  = %12%\usbaapl_oss.sys
+
+[Strings]
+SPSVCINST_ASSOCSERVICE   = 0x00000002
+ManufacturerName         = "Open Source iDevice Driver Project"
+DiskName                 = "Apple Mobile Device OSS USB Driver (Windows XP+)"
+UsbAaplOss.SVCDESC       = "Apple Mobile Device OSS USB Driver (WDM XP+)"
+AppleNormal.DeviceDesc   = "Apple Mobile Device USB Driver (OSS)"
+AppleRecovery.DeviceDesc = "Apple Recovery (iBoot) USB Driver (OSS)"
+AppleDfu.DeviceDesc      = "Apple Mobile Device (DFU Mode) USB Driver (OSS)"
