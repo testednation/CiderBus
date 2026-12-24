@@ -4,9 +4,9 @@
 ; Compiled with Inno Setup 5.6.1 Unicode (ISCC.exe)
 ;
 
-#define MyAppName      "Apple Mobile Device OSS Driver (XP+)"
+#define MyAppName      "CiderBus (XP+)"
 #define MyAppVersion   "1.0.0"
-#define MyAppPublisher "Open Source iDevice Driver Project"
+#define MyAppPublisher "CiderBus Project"
 #define MyAppExeName   "idevice-usbmuxd.exe"
 
 #ifndef StageDir
@@ -19,12 +19,12 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
-DefaultDirName={pf}\iDeviceDriver
-DefaultGroupName=Apple Mobile Device OSS Driver
+DefaultDirName={pf}\CiderBus
+DefaultGroupName=CiderBus
 AllowNoIcons=yes
 LicenseFile=LICENSE.txt
 OutputDir=..\dist\installer
-OutputBaseFilename=idevice-driver-{#MyAppVersion}-xp-x86-x64-setup
+OutputBaseFilename=CiderBus-{#MyAppVersion}-xp-x86-x64-setup
 Compression=lzma2/max
 SolidCompression=yes
 PrivilegesRequired=admin
@@ -38,13 +38,13 @@ UninstallDisplayName={#MyAppName} {#MyAppVersion}
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Types]
-Name: "full";    Description: "Full installation (Runtime + XP/Win11 WDM Driver + C/C++ SDK)"
-Name: "compact"; Description: "Runtime & USB Kernel Driver only"
+Name: "full";    Description: "Full installation (CiderBus Runtime + XP/Win11 WDM Driver + C/C++ SDK)"
+Name: "compact"; Description: "CiderBus Runtime & USB Kernel Driver only"
 Name: "custom";  Description: "Custom installation"; Flags: iscustom
 
 [Components]
-Name: "core";    Description: "Core USBMux Service, CLI & Native DLL (Windows XP SP3+ x86/x64)"; Types: full compact custom; Flags: fixed
-Name: "driver";  Description: "Windows WDM Kernel Driver (usbaapl_oss.sys + XP/Modern INF)"; Types: full compact custom
+Name: "core";    Description: "CiderBus USBMux Service, CLI & Native DLL (Windows XP SP3+ x86/x64)"; Types: full compact custom; Flags: fixed
+Name: "driver";  Description: "CiderBus WDM Kernel Driver (usbaapl_oss.sys + XP/Modern INF)"; Types: full compact custom
 Name: "sdk";     Description: "C11 / C++20 Development SDK (Headers & Libraries)"; Types: full
 Name: "sdk\x86"; Description: "32-bit (x86) Libraries & DLL (Windows XP SP3+)"; Types: full
 Name: "sdk\x64"; Description: "64-bit (x64) Libraries & DLL (Windows XP x64+)"; Types: full; Check: Is64BitInstallMode
@@ -105,7 +105,7 @@ Source: "{#StageDir}\win-x64\lib\libidevice_driver.dll.a";  DestDir: "{app}\sdk\
 Name: "{group}\Start USBMux Daemon (Port 27015)"; Filename: "{app}\bin\{#MyAppExeName}"; Parameters: "daemon 27015"; WorkingDir: "{app}\bin"
 Name: "{group}\List Connected iDevices";          Filename: "{cmd}"; Parameters: "/k """"{app}\bin\{#MyAppExeName}"" list"""; WorkingDir: "{app}\bin"
 Name: "{group}\Documentation (README)";           Filename: "{app}\README.md"
-Name: "{group}\{cm:UninstallProgram,Apple Mobile Device OSS Driver}"; Filename: "{uninstallexe}"
+Name: "{group}\{cm:UninstallProgram,CiderBus}"; Filename: "{uninstallexe}"
 
 [Run]
 Filename: "{app}\bin\{#MyAppExeName}"; Parameters: "install-service"; StatusMsg: "Registering AppleMobileDeviceOSS Windows Service..."; Flags: runhidden waituntilterminated; Tasks: installservice

@@ -1,11 +1,21 @@
-# Apple Mobile Device Open-Source Driver (`usbaapl_oss` + `idevice-usbmuxd`)
+# CiderBus
 
-A clean-room C11 / C++20 implementation of the Apple Mobile Device USB driver stack shipped with iTunes:
+A clean-room **C11 / C++20** open-source implementation of the Apple Mobile Device USB driver (`usbaapl`) and `usbmux` stack shipped with iTunes — supporting **Windows XP SP3 (x86/x64) through Windows 11**, plus **Linux & macOS**.
 
-1. **Windows KMDF Kernel-Mode USB Driver (`driver/windows/`)** — Pure C11 WDF/KMDF driver (`usbaapl_oss.sys` + `usbaapl_oss.inf` + Visual Studio/WDK `.vcxproj`) replacing `usbaapl64.sys`.
-2. **Cross-Platform C++20 User-Space Stack & C11 Public API (`include/`, `src/`)** — Full Normal Mode (`usbmux` v1/v2 TCP-over-USB multiplexer + `usbmuxd`-compatible local TCP daemon on port `27015`), Recovery Mode (`iBoot`/`iBEC`/`iBSS`), and DFU Mode (USB DFU 1.1 + Apple SecureROM).
+![CiderBus Windows XP Installer](dist/installer/ciderbus_xp_installer_screenshot.png)
 
----
+## Components
+
+1. **Windows Kernel-Mode USB Drivers (`driver/windows/`)**
+   - **WDM Driver (`driver/windows/wdm/`)**: Pure C11 WDM driver compiled to native PE32 (`x86`, Subsystem `5.1`) and PE32+ (`x64`, Subsystem `5.2`) `usbaapl_oss.sys` binaries with zero external framework dependencies.
+   - **KMDF Driver (`driver/windows/`)**: Pure C11 WDF/KMDF driver + Visual Studio / WDK 10/11 `.vcxproj` (`Win32`, `x64`, `ARM64`).
+2. **Cross-Platform C++20 Protocol Stack & C11 Public API (`include/`, `src/`)**
+   - **Normal Mode**: USB configuration discovery (`0xFF / 0xFE / 0x02`), USBMux v1 & v2 (`0xFEEDFACE` + sequence tracking), full TCP-over-USB multiplexer, and a local `usbmuxd`-compatible TCP daemon (`127.0.0.1:27015`, binary + XML plist) with native Windows SCM service support (`AppleMobileDeviceOSS`).
+   - **Recovery Mode**: iBoot/iBEC/iBSS vendor control transfers (`0x40`/`0xC0`/`0x41`), `getenv`/`setenv`/`saveenv`/`exit-recovery`, and alt-setting 1 bulk image upload.
+   - **DFU Mode**: USB DFU 1.1 (`DNLOAD`, `GETSTATUS`, `CLRSTATUS`, `GETSTATE`, `ABORT`, 2048-byte packets, manifest polling) and BootROM/iBoot serial string parsing (`CPID`, `ECID`, `BDID`, `SRTG`, `UDID`).
+3. **Dual-Architecture Inno Setup Installers (`installer/`)**
+   - `CiderBus-1.0.0-xp-x86-x64-setup.exe` — Inno Setup 5.6.1 Unicode installer supporting **Windows XP SP3 (x86/x64)** through Windows 11.
+   - `CiderBus-1.0.0-x86-x64-setup.exe` — Modern Inno Setup 6.x installer for Windows 7–11.
 
 ## Architecture
 
@@ -13,15 +23,15 @@ A clean-room C11 / C++20 implementation of the Apple Mobile Device USB driver st
 +----------------------------------------------------------------------+
 |  Client Apps (C11 API, C++20 API, or usbmuxd TCP 127.0.0.1:27015)    |
 +----------------------------------------------------------------------+
-|  MuxDaemon (local binary & XML plist usbmuxd server)                 |
+|  MuxDaemon (local binary & XML plist usbmuxd server + Win SCM)       |
 |  MuxSession / MuxConnection (USBMux v1 & v2 0xFEEDFACE, TCP-over-USB)|
 |  RecoveryClient (iBoot 0x40/0xC0/0x41 + Bulk OUT)                    |
 |  DfuClient (USB DFU 1.1 DNLOAD/GETSTATUS/CLRSTATUS/ABORT/Manifest)   |
 +----------------------------------+-----------------------------------+
-|  WinIoctlTransport (Windows)     |  LibUsbTransport (Linux/macOS/Win)|
+|  WinIoctlTransport (Windows XP+) |  LibUsbTransport (Linux/macOS)    |
 |  SetupDi + DeviceIoControl       |  libusb-1.0 (0xFF/0xFE/0x02 cfg)  |
 +----------------------------------+-----------------------------------+
-|  usbaapl_oss.sys (Windows KMDF)  |  OS USB Stack / WinUSB            |
+|  usbaapl_oss.sys (WDM / KMDF)    |  OS USB Stack / WinUSB            |
 +----------------------------------+-----------------------------------+
 ```
 
@@ -33,55 +43,39 @@ A clean-room C11 / C++20 implementation of the Apple Mobile Device USB driver st
 | **Recovery (iBoot)** | `0x1280`–`0x1283` (`0x1281` standard) | Vendor Control `0x40`/`0xC0`/`0x41` + Alt Setting 1 Bulk OUT (`0x04`) |
 | **DFU / WTF (SecureROM)** | `0x1227`, `0x1222`, `0x1881` | USB DFU 1.1 Class Control (`0x21`/`0xA1`), 2048-byte packets |
 
----
+## Building & Testing
 
-## Building & Testing (Linux / macOS)
-
-Requires a C11 / C++20 compiler, CMake 3.20+, and `libusb-1.0`:
+### Linux / macOS + Windows XP/x86/x64 Cross-Compilation
 
 ```bash
-cmake -S . -B build -G Ninja
-cmake --build build
-ctest --test-dir build --output-on-failure
-```
-
-### CLI / Daemon Usage
-
-```bash
-# Enumerate connected physical Apple USB devices
-./build/idevice-usbmuxd list
-
-# Start local usbmuxd-compatible TCP server on 127.0.0.1:27015
-./build/idevice-usbmuxd daemon 27015
-
-# Try all commands with built-in simulated Normal/Recovery/DFU devices
-./build/idevice-usbmuxd --mock list
-./build/idevice-usbmuxd --mock recovery 2 "setenv auto-boot true"
-./build/idevice-usbmuxd --mock dfu-status 3
-```
-
----
-
-## Building Windows x86 / x64 Binaries & Inno Setup Installer
-
-### Cross-Compiling from Linux (MinGW-w64 + Inno Setup)
-
-```bash
-# Build native Linux + Windows x86 (PE32) + Windows x64 (PE32+) and stage under dist/
+# Build native Linux + Windows XP+ x86/x64 user-space + WDM usbaapl_oss.sys + Authenticode test-signing
 ./scripts/build_all.sh
 
-# Compile the dual-architecture Windows installer (x86 + x64) with ISCC.exe
-ISCC_CMD="wine /path/to/ISCC.exe" ./scripts/build_all.sh
-# Output: dist/installer/idevice-driver-1.0.0-x86-x64-setup.exe
+# Also compile both Inno Setup installers (XP 5.6.1 & Modern 6.x)
+ISCC_XP_CMD="wine /path/to/is561/ISCC.exe" \
+ISCC_CMD="wine /path/to/is622/ISCC.exe" \
+./scripts/build_all.sh
+```
+
+### CLI & Service Usage
+
+```bash
+# Enumerate connected Apple USB devices
+idevice-usbmuxd list
+
+# Run local usbmuxd-compatible TCP daemon on 127.0.0.1:27015
+idevice-usbmuxd daemon 27015
+
+# Test without physical hardware using built-in Normal/Recovery/DFU simulator
+idevice-usbmuxd --mock list
+
+# Windows Service Control Manager (Administrator)
+idevice-usbmuxd.exe install-service
+sc start AppleMobileDeviceOSS
 ```
 
 ### Native Windows Build (MSVC + WDK KMDF + Inno Setup)
 
-1. Install **Visual Studio 2022** (**Desktop development with C++**), **Windows Driver Kit (WDK) 10/11**, and **Inno Setup 6**.
-2. Run the PowerShell build script to build `x86` (`Win32`), `x64`, optional KMDF kernel driver (`usbaapl_oss.sys`), and the Inno Setup installer:
-   ```powershell
-   .\scripts\build_windows.ps1 -BuildKmdfDriver
-   ```
-3. Note: Kernel-mode `.sys` binaries (`usbaapl_oss.sys` for `Win32`/`x64`/`ARM64`) require Microsoft's WDK (`driver/windows/usbaapl_oss.vcxproj`) and must be signed before loading on Windows (`bcdedit /set testsigning on` for test-signed builds). When `dist/win-x86/driver/usbaapl_oss.sys` and `dist/win-x64/driver/usbaapl_oss.sys` are present, `installer/idevice_driver.iss` bundles and installs them automatically via `pnputil`.
-
-On Linux, CTest target `test_kmdf_c11_syntax` automatically syntax-checks `driver/windows/*.c` with strict `-std=c11 -Wall -Wextra -Werror` against minimal WDK type shims.
+```powershell
+.\scripts\build_windows.ps1 -BuildKmdfDriver
+```

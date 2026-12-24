@@ -61,7 +61,7 @@ sign_pe() {
         -certs dist/certs/usbaapl_oss_test.pem \
         -key   dist/certs/usbaapl_oss_test.key \
         -h sha256 \
-        -n "Apple Mobile Device OSS Driver (Windows XP+)" \
+        -n "CiderBus — Apple Mobile Device USB Driver (Windows XP+)" \
         -in "$target" -out "$tmp" >/dev/null
     mv "$tmp" "$target"
 }
@@ -69,7 +69,7 @@ sign_pe() {
 if command -v openssl >/dev/null && command -v osslsigncode >/dev/null; then
     if [[ ! -f dist/certs/usbaapl_oss_test.key ]]; then
         openssl req -x509 -newkey rsa:2048 -nodes -sha256 -days 3650 \
-            -subj "/CN=Apple Mobile Device OSS Test Signing/O=Open Source iDevice Driver Project" \
+            -subj "/CN=CiderBus Test Signing/O=CiderBus Project" \
             -addext "keyUsage=digitalSignature" \
             -addext "extendedKeyUsage=codeSigning" \
             -keyout dist/certs/usbaapl_oss_test.key \
@@ -85,18 +85,18 @@ if command -v openssl >/dev/null && command -v osslsigncode >/dev/null; then
     sign_pe dist/win-x64/bin/idevice-usbmuxd.exe
 fi
 
-echo "==> [6/6] Building Inno Setup installers (XP 5.6.1 & Modern 6.x)..."
+echo "==> [6/6] Building CiderBus Inno Setup installers (XP 5.6.1 & Modern 6.x)..."
 if [[ -n "${ISCC_XP_CMD:-}" ]]; then
     $ISCC_XP_CMD /Q installer/idevice_driver_xp.iss
     if command -v osslsigncode >/dev/null && [[ -f dist/certs/usbaapl_oss_test.key ]]; then
-        sign_pe dist/installer/idevice-driver-1.0.0-xp-x86-x64-setup.exe
+        sign_pe dist/installer/CiderBus-1.0.0-xp-x86-x64-setup.exe
     fi
 fi
 if [[ -n "${ISCC_CMD:-}" ]]; then
     $ISCC_CMD /Q installer/idevice_driver.iss
     if command -v osslsigncode >/dev/null && [[ -f dist/certs/usbaapl_oss_test.key ]]; then
-        sign_pe dist/installer/idevice-driver-1.0.0-x86-x64-setup.exe
+        sign_pe dist/installer/CiderBus-1.0.0-x86-x64-setup.exe
     fi
 fi
 
-echo "Done. All XP-compatible x86/x64 binaries, WDM .sys drivers, and installers staged under $ROOT_DIR/dist/"
+echo "Done. All CiderBus XP-compatible x86/x64 binaries, WDM .sys drivers, and installers staged under $ROOT_DIR/dist/"

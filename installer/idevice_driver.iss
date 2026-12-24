@@ -6,9 +6,9 @@
 ; Compatible with Inno Setup 6.x (ISCC.exe)
 ;
 
-#define MyAppName      "Apple Mobile Device OSS Driver"
+#define MyAppName      "CiderBus"
 #define MyAppVersion   "1.0.0"
-#define MyAppPublisher "Open Source iDevice Driver Project"
+#define MyAppPublisher "CiderBus Project"
 #define MyAppExeName   "idevice-usbmuxd.exe"
 
 #ifndef StageDir
@@ -21,12 +21,12 @@ AppName={#MyAppName}
 AppVersion={#MyAppVersion}
 AppVerName={#MyAppName} {#MyAppVersion}
 AppPublisher={#MyAppPublisher}
-DefaultDirName={autopf}\iDeviceDriver
-DefaultGroupName={#MyAppName}
+DefaultDirName={autopf}\CiderBus
+DefaultGroupName=CiderBus
 AllowNoIcons=yes
 LicenseFile=LICENSE.txt
 OutputDir=..\dist\installer
-OutputBaseFilename=idevice-driver-{#MyAppVersion}-x86-x64-setup
+OutputBaseFilename=CiderBus-{#MyAppVersion}-x86-x64-setup
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
@@ -41,13 +41,13 @@ UninstallDisplayName={#MyAppName} {#MyAppVersion}
 Name: "english"; MessagesFile: "compiler:Default.isl"
 
 [Types]
-Name: "full";    Description: "Full installation (Runtime + Kernel Driver + C/C++ SDK)"
-Name: "compact"; Description: "Runtime & Kernel Driver only"
+Name: "full";    Description: "Full installation (CiderBus Runtime + Kernel Driver + C/C++ SDK)"
+Name: "compact"; Description: "CiderBus Runtime & Kernel Driver only"
 Name: "custom";  Description: "Custom installation"; Flags: iscustom
 
 [Components]
-Name: "core";    Description: "Core USBMux Service, CLI & Native DLL (auto-detects x86/x64)"; Types: full compact custom; Flags: fixed
-Name: "driver";  Description: "Windows Kernel-Mode USB Driver (usbaapl_oss.sys + INF, x86/x64)"; Types: full compact custom
+Name: "core";    Description: "CiderBus USBMux Service, CLI & Native DLL (auto-detects x86/x64)"; Types: full compact custom; Flags: fixed
+Name: "driver";  Description: "CiderBus Kernel-Mode USB Driver (usbaapl_oss.sys + INF, x86/x64)"; Types: full compact custom
 Name: "sdk";     Description: "C11 / C++20 Development SDK (Headers & Libraries)"; Types: full
 Name: "sdk\x86"; Description: "32-bit (x86) Libraries & DLL"; Types: full
 Name: "sdk\x64"; Description: "64-bit (x64) Libraries & DLL"; Types: full; Check: Is64BitInstallMode

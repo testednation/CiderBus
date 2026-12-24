@@ -83,9 +83,9 @@ ServiceBinary  = %12%\usbaapl_oss.sys
 
 [Strings]
 SPSVCINST_ASSOCSERVICE   = 0x00000002
-ManufacturerName         = "Open Source iDevice Driver Project"
-DiskName                 = "Apple Mobile Device OSS USB Driver (Windows XP+)"
-UsbAaplOss.SVCDESC       = "Apple Mobile Device OSS USB Driver (WDM XP+)"
-AppleNormal.DeviceDesc   = "Apple Mobile Device USB Driver (OSS)"
-AppleRecovery.DeviceDesc = "Apple Recovery (iBoot) USB Driver (OSS)"
-AppleDfu.DeviceDesc      = "Apple Mobile Device (DFU Mode) USB Driver (OSS)"
+ManufacturerName         = "CiderBus Project"
+DiskName                 = "CiderBus Apple Mobile Device USB Driver (Windows XP+)"
+UsbAaplOss.SVCDESC       = "CiderBus Apple Mobile Device USB Driver (WDM XP+)"
+AppleNormal.DeviceDesc   = "CiderBus Apple Mobile Device USB Driver"
+AppleRecovery.DeviceDesc = "CiderBus Apple Recovery (iBoot) USB Driver"
+AppleDfu.DeviceDesc      = "CiderBus Apple Mobile Device (DFU Mode) Driver"
