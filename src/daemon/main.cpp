@@ -21,17 +21,25 @@
 
 #include "idevice/idevice_driver.hpp"
 #include "hotplug.hpp"
+#include "mdns_discovery.hpp"
 #include "mux_daemon.hpp"
 #include "port_proxy.hpp"
 #include "../protocol/afc.hpp"
+#include "../protocol/crash_report.hpp"
+#include "../protocol/dev_tools.hpp"
 #include "../protocol/dfu.hpp"
 #include "../protocol/diagnostics.hpp"
+#include "../protocol/house_arrest.hpp"
 #include "../protocol/install_proxy.hpp"
 #include "../protocol/lockdown.hpp"
+#include "../protocol/mobilebackup2.hpp"
 #include "../protocol/pcap_writer.hpp"
+#include "../protocol/profiles_and_gps.hpp"
 #include "../protocol/recovery.hpp"
+#include "../protocol/screenshotr.hpp"
 #include "../protocol/syslog_relay.hpp"
 #include "../transport/mock_transport.hpp"
+#include "../transport/win_ioctl_transport.hpp"
 
 namespace {
 
@@ -207,34 +215,42 @@ void print_usage(const char* prog) {
         << "Global Options:\n"
         << "  --mock                          Use built-in simulated Normal/Recovery/DFU devices\n"
         << "  --pcap <file.pcap>              Capture USBMux TCP-over-USB traffic to Wireshark .pcap\n"
+        << "  --json                          Emit machine-readable JSON output where supported\n"
 #ifndef _WIN32
         << "  --unix <socket_path>            Bind daemon to a POSIX Unix domain socket (e.g. /var/run/usbmuxd)\n"
 #endif
         << "\nCommands:\n"
         << "  list                            Enumerate connected Apple Mobile Devices\n"
         << "  watch                           Watch live USB hotplug attach/detach events\n"
+        << "  wifi-scan [timeout_ms]          Discover paired Wi-Fi Sync iOS devices via mDNS\n"
+        << "  driver-diag                     Inspect active Windows/host USB drivers (coexistence wizard)\n"
         << "  info <id>                       Query Lockdown device info (model, iOS version, UDID)\n"
-        << "  pair <id>                       Pair host with iDevice via lockdownd\n"
+        << "  pair <id>                       Pair host with iDevice (generates X.509 PairRecord certs)\n"
         << "  unpair <id>                     Unpair host from iDevice via lockdownd\n"
-        << "  afc ls <id> [path]              List iDevice Media files over com.apple.afc\n"
-        << "  afc info <id> [path]            Query AFC storage or file info\n"
-        << "  afc get <id> <remote> <local>   Download file from iDevice over AFC\n"
-        << "  afc put <id> <local> <remote>   Upload file to iDevice over AFC\n"
-        << "  afc mkdir <id> <path>           Create directory on iDevice over AFC\n"
-        << "  afc rm <id> <path>              Remove file/directory on iDevice over AFC\n"
+        << "  backup <id> <dir> [--incremental] Backup device locally via com.apple.mobilebackup2\n"
+        << "  restore <id> <dir>              Restore local backup to device via mobilebackup2\n"
+        << "  backup-info <dir>               Inspect offline backup snapshot metadata & files\n"
+        << "  backup-extract <dir> <rel> <out> Extract a file from an offline backup snapshot\n"
+        << "  afc ls/info/get/put/mkdir/rm    Browse and transfer files over com.apple.afc\n"
+        << "  app-files <id> <bundle> [path]  Browse App File Sharing (com.apple.mobile.house_arrest)\n"
+        << "  ipa-install <id> <file.ipa>     Stage & install an .ipa via installation_proxy\n"
+        << "  app-uninstall <id> <bundle_id>  Uninstall an app by bundle identifier\n"
+        << "  screenshot <id> <out.png>       Capture live iDevice screenshot (screenshotr)\n"
+        << "  crashes <id> [filter]           List device crash reports (.ips/.crash)\n"
+        << "  crashes-zip <id> <out.zip> [f]  Export crash reports into a ZIP bundle\n"
+        << "  ddi list/mount/unmount <id> ... Developer Disk Image mounter (mobile_image_mounter)\n"
+        << "  procs <id> | launch | kill      Inspect running processes, launch or kill apps\n"
+        << "  profiles list/install/remove    Manage .mobileprovision / .mobileconfig profiles\n"
+        << "  gps <id> <lat> <lon>            Simulate GPS coordinates (simulatelocation)\n"
+        << "  gps-clear <id>                  Clear simulated GPS coordinates\n"
         << "  syslog <id> [--filter <txt>]    Stream live iOS console syslog (com.apple.syslog_relay)\n"
         << "  diagnostics <id> [cmd]          Battery health / power (battery|restart|shutdown|sleep)\n"
         << "  apps <id> [type] [fmt]          List installed apps (Any|User|System) (text|json|csv)\n"
         << "  proxy <id> <lport>:<dport>      Forward local TCP port to iDevice port (iproxy)\n"
-        << "  daemon [port|--unix <path>]     Run usbmuxd-compatible TCP or Unix socket server (default: 27015)\n"
-        << "  enter-recovery <id>             Reboot Normal-mode device into Recovery mode\n"
-        << "  exit-recovery <id>              Set auto-boot=true, saveenv, and reboot Recovery device\n"
-        << "  recovery <id> <cmd>             Send an iBoot command to a Recovery-mode device\n"
-        << "  recovery-getenv <id> <var>      Query an iBoot environment variable\n"
-        << "  recovery-upload <id> <file>     Upload an image file to Recovery mode over Bulk OUT\n"
-        << "  dfu-status <id>                 Query USB DFU status & state\n"
-        << "  dfu-send <id> <file>            Upload an image file over USB DFU 1.1 (2048B blocks)\n"
-        << "  dfu-abort <id>                  Send DFU_ABORT to a DFU-mode device\n"
+        << "  daemon [port|--unix <path>]     Run usbmuxd-compatible TCP or Unix socket server\n"
+        << "  enter-recovery / exit-recovery  Switch device into or out of iBoot Recovery mode\n"
+        << "  recovery / recovery-getenv / recovery-upload / dfu-status / dfu-send / dfu-abort\n"
+        << "  completions <bash|zsh|powershell> Print shell completion script\n"
 #ifdef _WIN32
         << "  shell-register                  Register CiderBus Windows Explorer Shell Namespace\n"
         << "  shell-unregister                Unregister CiderBus Windows Explorer Shell Namespace\n"
@@ -243,6 +259,40 @@ void print_usage(const char* prog) {
         << "  uninstall-service               Stop & remove AppleMobileDeviceOSS Windows Service\n"
 #endif
         ;
+}
+
+std::string json_esc_cli(std::string_view s) {
+    std::string out;
+    out.reserve(s.size() + 4);
+    for (char c : s) {
+        switch (c) {
+        case '"':  out += "\\\""; break;
+        case '\\': out += "\\\\"; break;
+        case '\n': out += "\\n";  break;
+        case '\r': out += "\\r";  break;
+        default:   out.push_back(c); break;
+        }
+    }
+    return out;
+}
+
+void print_completions(const std::string& shell) {
+    const char* cmds = "list watch wifi-scan driver-diag info pair unpair backup restore backup-info backup-extract "
+                       "afc app-files ipa-install app-uninstall screenshot crashes crashes-zip ddi procs launch kill "
+                       "profiles gps gps-clear syslog diagnostics apps proxy daemon enter-recovery exit-recovery "
+                       "recovery recovery-getenv recovery-upload dfu-status dfu-send dfu-abort completions";
+    if (shell == "zsh") {
+        std::cout << "#compdef idevice-usbmuxd\n_idevice_usbmuxd() {\n  local -a cmds=(" << cmds << ")\n"
+                  << "  _describe 'command' cmds\n}\ncompdef _idevice_usbmuxd idevice-usbmuxd\n";
+    } else if (shell == "powershell" || shell == "ps") {
+        std::cout << "Register-ArgumentCompleter -Native -CommandName idevice-usbmuxd -ScriptBlock {\n"
+                  << "  param($wordToComplete, $commandAst, $cursorPosition)\n"
+                  << "  '" << cmds << "' -split ' ' | Where-Object { $_ -like \"$wordToComplete*\" } |\n"
+                  << "    ForEach-Object { [System.Management.Automation.CompletionResult]::new($_, $_, 'ParameterValue', $_) }\n}\n";
+    } else {
+        std::cout << "_idevice_usbmuxd_comp() {\n  COMPREPLY=($(compgen -W \"" << cmds << "\" -- \"${COMP_WORDS[COMP_CWORD]}\"))\n}\n"
+                  << "complete -F _idevice_usbmuxd_comp idevice-usbmuxd\n";
+    }
 }
 
 std::shared_ptr<idevice::DriverContext> make_context(bool use_mock) {
@@ -256,7 +306,8 @@ std::shared_ptr<idevice::DriverContext> make_context(bool use_mock) {
 } // namespace
 
 int main(int argc, char** argv) {
-    bool use_mock = false;
+    bool use_mock  = false;
+    bool json_mode = false;
     std::string pcap_path;
     std::string unix_path;
     int argi = 1;
@@ -265,6 +316,9 @@ int main(int argc, char** argv) {
         std::string_view opt = argv[argi];
         if (opt == "--mock") {
             use_mock = true;
+            ++argi;
+        } else if (opt == "--json") {
+            json_mode = true;
             ++argi;
         } else if (opt == "--pcap" && argi + 1 < argc) {
             pcap_path = argv[argi + 1];
@@ -284,6 +338,60 @@ int main(int argc, char** argv) {
     }
 
     const std::string cmd = argv[argi++];
+
+    if (cmd == "completions") {
+        std::string sh = (argi < argc) ? argv[argi] : "bash";
+        print_completions(sh);
+        return 0;
+    }
+
+    if (cmd == "wifi-scan") {
+        uint32_t tmo = (argi < argc) ? static_cast<uint32_t>(std::stoul(argv[argi])) : 800u;
+        auto devs = idevice::discover_wifi_devices(tmo, use_mock);
+        if (json_mode) {
+            std::cout << idevice::wifi_devices_to_json(devs);
+        } else {
+            std::cout << "Wi-Fi Sync mDNS (_apple-mobdev2._tcp): " << devs.size() << " device(s)\n";
+            for (const auto& d : devs) {
+                std::cout << "  " << d.host_name << " (" << d.ip_address << ":" << d.port
+                          << ") MAC=" << d.mac_hint << "\n";
+            }
+        }
+        return 0;
+    }
+
+    if (cmd == "driver-diag") {
+        auto diags = idevice::inspect_windows_drivers();
+        if (json_mode) {
+            std::cout << idevice::driver_diagnostics_to_json(diags);
+        } else {
+            for (const auto& d : diags) {
+                std::cout << "[" << d.status << "] " << d.vid_pid << " backend=" << d.backend
+                          << " service=" << d.service_name << " -> " << d.recommendation << "\n";
+            }
+        }
+        return 0;
+    }
+
+    if (cmd == "backup-info" && argi < argc) {
+        idevice::BackupSummary sum{};
+        idevice_status_t st = idevice::MobileBackup2Client::inspect_backup(argv[argi], sum);
+        if (st != IDEVICE_OK) { std::cerr << "backup-info failed: " << idevice_status_str(st) << "\n"; return 1; }
+        if (json_mode) {
+            std::cout << idevice::MobileBackup2Client::summary_to_json(sum);
+        } else {
+            std::cout << "Backup: " << sum.device_name << " (" << sum.product_type << " iOS " << sum.product_version
+                      << ") UDID=" << sum.udid << " Files=" << sum.file_count << " Bytes=" << sum.total_bytes << "\n";
+            for (const auto& f : sum.files) std::cout << "  [" << f.domain << "] " << f.relative_path << " (" << f.size << " B)\n";
+        }
+        return 0;
+    }
+
+    if (cmd == "backup-extract" && argi + 2 < argc) {
+        idevice_status_t st = idevice::MobileBackup2Client::extract_backup_file(argv[argi], argv[argi + 1], argv[argi + 2]);
+        std::cout << "backup-extract -> " << idevice_status_str(st) << "\n";
+        return st == IDEVICE_OK ? 0 : 1;
+    }
 
 #ifdef _WIN32
     if (cmd == "service") {
@@ -473,19 +581,270 @@ int main(int argc, char** argv) {
         std::vector<idevice::InstalledAppInfo> apps;
         st = ip->browse_apps(app_type, apps);
         if (st != IDEVICE_OK) { std::cerr << "browse_apps failed: " << idevice_status_str(st) << "\n"; return 1; }
-        if (fmt == "json") std::cout << idevice::InstallProxyClient::to_json(apps);
+        if (json_mode || fmt == "json") std::cout << idevice::InstallProxyClient::to_json(apps);
         else if (fmt == "csv") std::cout << idevice::InstallProxyClient::to_csv(apps);
         else {
             for (const auto& a : apps) {
                 std::cout << "[" << a.app_type << "] " << a.bundle_id
-                          << " (" << a.display_name << " v" << a.short_version << ")\n";
+                          << " (" << a.display_name << " v" << a.short_version << ")"
+                          << (a.file_sharing_enabled ? " [FileSharing]" : "") << "\n";
             }
         }
         return 0;
     }
 
+    if ((cmd == "backup" || cmd == "restore") && argi + 1 < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi]));
+        std::string dir = argv[argi + 1];
+        bool incr = (argi + 2 < argc && std::string_view(argv[argi + 2]) == "--incremental");
+        idevice_status_t st = IDEVICE_OK;
+        auto sess = ctx->open_mux(id, &st);
+        if (!sess) { std::cerr << "open_mux failed: " << idevice_status_str(st) << "\n"; return 1; }
+        attach_pcap(sess);
+        std::string udid = "00008110-001A2B3C4D5E6F7A";
+        if (auto ld = idevice::LockdownClient::connect(sess)) {
+            idevice::LockdownDeviceInfo di{};
+            if (ld->get_device_info(di) == IDEVICE_OK && !di.udid.empty()) udid = di.udid;
+        }
+        auto mb = idevice::MobileBackup2Client::connect(sess, 5000, &st);
+        if (!mb) { std::cerr << "mobilebackup2 connect failed: " << idevice_status_str(st) << "\n"; return 1; }
+        idevice::BackupSummary sum{};
+        if (cmd == "backup") {
+            st = mb->backup_to_directory(udid, dir, incr, sum);
+        } else {
+            st = mb->restore_from_directory(udid, dir, sum);
+        }
+        if (st != IDEVICE_OK) { std::cerr << cmd << " failed: " << idevice_status_str(st) << "\n"; return 1; }
+        if (json_mode) std::cout << idevice::MobileBackup2Client::summary_to_json(sum);
+        else std::cout << cmd << " complete: " << sum.file_count << " file(s), " << sum.total_bytes << " bytes (" << udid << ")\n";
+        return 0;
+    }
+
+    if (cmd == "ipa-install" && argi + 1 < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi]));
+        std::string ipa = argv[argi + 1];
+        idevice_status_t st = IDEVICE_OK;
+        auto sess = ctx->open_mux(id, &st);
+        if (!sess) { std::cerr << "open_mux failed: " << idevice_status_str(st) << "\n"; return 1; }
+        auto ip = idevice::InstallProxyClient::connect(sess, 5000, &st);
+        if (!ip) { std::cerr << "installation_proxy failed: " << idevice_status_str(st) << "\n"; return 1; }
+        st = ip->install_ipa(sess, ipa, [&](int pct, const std::string& msg) {
+            if (!json_mode) std::cout << "[" << pct << "%] " << msg << "\n";
+        });
+        if (json_mode) std::cout << "{\"command\":\"ipa-install\",\"status\":\"" << idevice_status_str(st) << "\"}\n";
+        else std::cout << "ipa-install -> " << idevice_status_str(st) << "\n";
+        return st == IDEVICE_OK ? 0 : 1;
+    }
+
+    if (cmd == "app-uninstall" && argi + 1 < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi]));
+        std::string bid = argv[argi + 1];
+        idevice_status_t st = IDEVICE_OK;
+        auto sess = ctx->open_mux(id, &st);
+        if (!sess) { std::cerr << "open_mux failed: " << idevice_status_str(st) << "\n"; return 1; }
+        auto ip = idevice::InstallProxyClient::connect(sess, 5000, &st);
+        if (!ip) { std::cerr << "installation_proxy failed: " << idevice_status_str(st) << "\n"; return 1; }
+        st = ip->uninstall_app(bid);
+        if (json_mode) std::cout << "{\"command\":\"app-uninstall\",\"bundle_id\":\"" << json_esc_cli(bid) << "\",\"status\":\"" << idevice_status_str(st) << "\"}\n";
+        else std::cout << "app-uninstall(" << bid << ") -> " << idevice_status_str(st) << "\n";
+        return st == IDEVICE_OK ? 0 : 1;
+    }
+
+    if (cmd == "app-files" && argi + 1 < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi]));
+        std::string bid = argv[argi + 1];
+        std::string path = (argi + 2 < argc) ? argv[argi + 2] : "/";
+        idevice_status_t st = IDEVICE_OK;
+        auto sess = ctx->open_mux(id, &st);
+        if (!sess) { std::cerr << "open_mux failed: " << idevice_status_str(st) << "\n"; return 1; }
+        auto afc = idevice::HouseArrestClient::open_app_afc(sess, bid, false, 5000, &st);
+        if (!afc) { std::cerr << "house_arrest failed: " << idevice_status_str(st) << "\n"; return 1; }
+        std::vector<std::string> entries;
+        st = afc->read_directory(path, entries);
+        if (st != IDEVICE_OK) { std::cerr << "read_directory failed: " << idevice_status_str(st) << "\n"; return 1; }
+        if (json_mode) {
+            std::cout << "[";
+            for (size_t i = 0; i < entries.size(); ++i) std::cout << (i ? "," : "") << "\"" << json_esc_cli(entries[i]) << "\"";
+            std::cout << "]\n";
+        } else {
+            for (const auto& e : entries) std::cout << "  " << e << "\n";
+        }
+        return 0;
+    }
+
+    if (cmd == "screenshot" && argi + 1 < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi]));
+        std::string out_path = argv[argi + 1];
+        idevice_status_t st = IDEVICE_OK;
+        auto sess = ctx->open_mux(id, &st);
+        if (!sess) { std::cerr << "open_mux failed: " << idevice_status_str(st) << "\n"; return 1; }
+        auto ss = idevice::ScreenshotClient::connect(sess, 5000, &st);
+        if (!ss) { std::cerr << "screenshotr connect failed: " << idevice_status_str(st) << "\n"; return 1; }
+        st = ss->capture_to_file(out_path);
+        if (json_mode) std::cout << "{\"file\":\"" << json_esc_cli(out_path) << "\",\"status\":\"" << idevice_status_str(st) << "\"}\n";
+        else std::cout << "Screenshot saved to " << out_path << " -> " << idevice_status_str(st) << "\n";
+        return st == IDEVICE_OK ? 0 : 1;
+    }
+
+    if ((cmd == "crashes" || cmd == "crashes-zip") && argi < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi]));
+        idevice_status_t st = IDEVICE_OK;
+        auto sess = ctx->open_mux(id, &st);
+        if (!sess) { std::cerr << "open_mux failed: " << idevice_status_str(st) << "\n"; return 1; }
+        auto cr = idevice::CrashReportClient::connect(sess, 5000, &st);
+        if (!cr) { std::cerr << "crashreportcopymobile failed: " << idevice_status_str(st) << "\n"; return 1; }
+        if (cmd == "crashes") {
+            std::string filt = (argi + 1 < argc) ? argv[argi + 1] : "";
+            std::vector<idevice::CrashReportEntry> list;
+            st = cr->list_reports(list, filt);
+            if (st != IDEVICE_OK) return 1;
+            if (json_mode) std::cout << idevice::CrashReportClient::to_json(list);
+            else for (const auto& r : list) std::cout << "  " << r.path << " (" << r.size << " B)\n";
+            return 0;
+        }
+        if (argi + 1 >= argc) { print_usage(argv[0]); return 1; }
+        std::string zip_out = argv[argi + 1];
+        std::string filt = (argi + 2 < argc) ? argv[argi + 2] : "";
+        size_t count = 0;
+        st = cr->export_zip(zip_out, filt, &count);
+        if (json_mode) std::cout << "{\"zip\":\"" << json_esc_cli(zip_out) << "\",\"count\":" << count << ",\"status\":\"" << idevice_status_str(st) << "\"}\n";
+        else std::cout << "Exported " << count << " crash report(s) to " << zip_out << "\n";
+        return st == IDEVICE_OK ? 0 : 1;
+    }
+
+    if (cmd == "ddi" && argi + 1 < argc) {
+        std::string sub = argv[argi++];
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi++]));
+        idevice_status_t st = IDEVICE_OK;
+        auto sess = ctx->open_mux(id, &st);
+        if (!sess) { std::cerr << "open_mux failed: " << idevice_status_str(st) << "\n"; return 1; }
+        auto im = idevice::ImageMounterClient::connect(sess, 5000, &st);
+        if (!im) { std::cerr << "mobile_image_mounter failed: " << idevice_status_str(st) << "\n"; return 1; }
+        if (sub == "list") {
+            std::vector<idevice::MountedImageInfo> imgs;
+            st = im->lookup_images("Developer", imgs);
+            if (json_mode) std::cout << idevice::ImageMounterClient::to_json(imgs);
+            else {
+                std::cout << "Mounted Developer Images: " << imgs.size() << "\n";
+                for (const auto& m : imgs) std::cout << "  [" << m.image_type << "] sig=" << m.signature_hex << "\n";
+            }
+            return st == IDEVICE_OK ? 0 : 1;
+        }
+        if (sub == "mount" && argi < argc) {
+            std::string dmg = argv[argi];
+            std::string sig = (argi + 1 < argc) ? argv[argi + 1] : "";
+            st = im->mount_image(dmg, sig);
+            std::cout << "ddi mount -> " << idevice_status_str(st) << "\n";
+            return st == IDEVICE_OK ? 0 : 1;
+        }
+        if (sub == "unmount") {
+            st = im->unmount_image();
+            std::cout << "ddi unmount -> " << idevice_status_str(st) << "\n";
+            return st == IDEVICE_OK ? 0 : 1;
+        }
+        return 1;
+    }
+
+    if ((cmd == "procs" || cmd == "launch" || cmd == "kill") && argi < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi]));
+        idevice_status_t st = IDEVICE_OK;
+        auto sess = ctx->open_mux(id, &st);
+        if (!sess) { std::cerr << "open_mux failed: " << idevice_status_str(st) << "\n"; return 1; }
+        auto pi = idevice::ProcessInspectorClient::connect(sess, 5000, &st);
+        if (!pi) { std::cerr << "instruments.remoteserver failed: " << idevice_status_str(st) << "\n"; return 1; }
+        if (cmd == "procs") {
+            std::vector<idevice::DeviceProcessInfo> procs;
+            st = pi->list_processes(procs);
+            if (json_mode) std::cout << idevice::ProcessInspectorClient::to_json(procs);
+            else for (const auto& p : procs) std::cout << std::setw(6) << p.pid << "  " << p.name << (p.bundle_id.empty() ? "" : (" (" + p.bundle_id + ")")) << "\n";
+            return st == IDEVICE_OK ? 0 : 1;
+        }
+        if (cmd == "launch" && argi + 1 < argc) {
+            int pid = 0;
+            st = pi->launch_app(argv[argi + 1], pid);
+            if (json_mode) std::cout << "{\"pid\":" << pid << ",\"status\":\"" << idevice_status_str(st) << "\"}\n";
+            else std::cout << "Launched PID=" << pid << " -> " << idevice_status_str(st) << "\n";
+            return st == IDEVICE_OK ? 0 : 1;
+        }
+        if (cmd == "kill" && argi + 1 < argc) {
+            st = pi->kill_process(std::stoi(argv[argi + 1]));
+            std::cout << "kill -> " << idevice_status_str(st) << "\n";
+            return st == IDEVICE_OK ? 0 : 1;
+        }
+        return 1;
+    }
+
+    if (cmd == "profiles" && argi + 1 < argc) {
+        std::string sub = argv[argi++];
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi++]));
+        idevice_status_t st = IDEVICE_OK;
+        auto sess = ctx->open_mux(id, &st);
+        if (!sess) { std::cerr << "open_mux failed: " << idevice_status_str(st) << "\n"; return 1; }
+        auto pm = idevice::ProfileManagerClient::connect(sess, 5000, &st);
+        if (!pm) { std::cerr << "misagent connect failed: " << idevice_status_str(st) << "\n"; return 1; }
+        if (sub == "list") {
+            std::vector<idevice::DeviceProfileInfo> profs;
+            st = pm->list_profiles(profs);
+            if (json_mode) std::cout << idevice::ProfileManagerClient::to_json(profs);
+            else for (const auto& p : profs) std::cout << "  [" << p.type << "] " << p.uuid << "  " << p.name << " (exp " << p.expiration << ")\n";
+            return st == IDEVICE_OK ? 0 : 1;
+        }
+        if (sub == "install" && argi < argc) {
+            st = pm->install_profile(argv[argi]);
+            std::cout << "profiles install -> " << idevice_status_str(st) << "\n";
+            return st == IDEVICE_OK ? 0 : 1;
+        }
+        if (sub == "remove" && argi < argc) {
+            st = pm->remove_profile(argv[argi]);
+            std::cout << "profiles remove -> " << idevice_status_str(st) << "\n";
+            return st == IDEVICE_OK ? 0 : 1;
+        }
+        return 1;
+    }
+
+    if (cmd == "gps" && argi + 2 < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi]));
+        double lat = std::stod(argv[argi + 1]), lon = std::stod(argv[argi + 2]);
+        idevice_status_t st = IDEVICE_OK;
+        auto sess = ctx->open_mux(id, &st);
+        if (!sess) return 1;
+        auto loc = idevice::LocationSimulatorClient::connect(sess, 5000, &st);
+        if (!loc) return 1;
+        st = loc->set_location(lat, lon);
+        if (json_mode) std::cout << "{\"lat\":" << lat << ",\"lon\":" << lon << ",\"status\":\"" << idevice_status_str(st) << "\"}\n";
+        else std::cout << "GPS simulated (" << lat << ", " << lon << ") -> " << idevice_status_str(st) << "\n";
+        return st == IDEVICE_OK ? 0 : 1;
+    }
+
+    if (cmd == "gps-clear" && argi < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi]));
+        idevice_status_t st = IDEVICE_OK;
+        auto sess = ctx->open_mux(id, &st);
+        if (!sess) return 1;
+        auto loc = idevice::LocationSimulatorClient::connect(sess, 5000, &st);
+        if (!loc) return 1;
+        st = loc->clear_location();
+        std::cout << "GPS cleared -> " << idevice_status_str(st) << "\n";
+        return st == IDEVICE_OK ? 0 : 1;
+    }
+
     if (cmd == "list") {
         auto devs = ctx->enumerate();
+        if (json_mode) {
+            std::cout << "{\"transport\":\"" << json_esc_cli(ctx->transport()->name()) << "\",\"devices\":[\n";
+            for (size_t i = 0; i < devs.size(); ++i) {
+                const auto& d = devs[i];
+                std::cout << "  {\"id\":" << d.device_id
+                          << ",\"vid\":" << d.vendor_id
+                          << ",\"pid\":" << d.product_id
+                          << ",\"mode\":\"" << idevice_mode_str(d.mode)
+                          << "\",\"serial\":\"" << json_esc_cli(d.serial)
+                          << "\",\"udid\":\"" << json_esc_cli(d.meta.udid) << "\"}"
+                          << (i + 1 < devs.size() ? "," : "") << "\n";
+            }
+            std::cout << "]}\n";
+            return 0;
+        }
         std::cout << "Transport: " << ctx->transport()->name()
                   << " (" << devs.size() << " device(s))\n";
         for (const auto& d : devs) {
@@ -543,6 +902,19 @@ int main(int argc, char** argv) {
             std::cerr << "lockdownd get_device_info failed: " << idevice_status_str(st) << "\n";
             return 1;
         }
+        if (json_mode) {
+            std::cout << "{\"device_name\":\"" << json_esc_cli(info.device_name)
+                      << "\",\"product_type\":\"" << json_esc_cli(info.product_type)
+                      << "\",\"product_version\":\"" << json_esc_cli(info.product_version)
+                      << "\",\"build_version\":\"" << json_esc_cli(info.build_version)
+                      << "\",\"hardware_model\":\"" << json_esc_cli(info.hardware_model)
+                      << "\",\"serial_number\":\"" << json_esc_cli(info.serial_number)
+                      << "\",\"udid\":\"" << json_esc_cli(info.udid)
+                      << "\",\"cpu\":\"" << json_esc_cli(info.cpu_architecture)
+                      << "\",\"tls_backend\":\"" << json_esc_cli(ld->tls_backend())
+                      << "\",\"usbmux_version\":" << sess->protocol_version() << "}\n";
+            return 0;
+        }
         std::cout << "DeviceName:      " << info.device_name << "\n"
                   << "ProductType:     " << info.product_type << "\n"
                   << "ProductVersion:  " << info.product_version << "\n"
@@ -551,6 +923,7 @@ int main(int argc, char** argv) {
                   << "SerialNumber:    " << info.serial_number << "\n"
                   << "UniqueDeviceID:  " << info.udid << "\n"
                   << "CPUArchitecture: " << info.cpu_architecture << "\n"
+                  << "TLSBackend:      " << ld->tls_backend() << "\n"
                   << "USBMuxProtocol:  v" << sess->protocol_version() << "\n";
         return 0;
     }

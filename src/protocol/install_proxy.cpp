@@ -4,6 +4,7 @@
  */
 
 #include "install_proxy.hpp"
+#include "afc.hpp"
 #include "lockdown.hpp"
 #include "plist.hpp"
 
@@ -118,6 +119,7 @@ idevice_status_t InstallProxyClient::browse_apps(
     attrs.emplace_back("CFBundleVersion");
     attrs.emplace_back("ApplicationType");
     attrs.emplace_back("Path");
+    attrs.emplace_back("UIFileSharingEnabled");
 
     PlistDict opts;
     opts["ApplicationType"]  = app_type.empty() ? std::string("Any") : std::string(app_type);
@@ -166,6 +168,7 @@ idevice_status_t InstallProxyClient::browse_apps(
                 if (auto* p = elem.find("CFBundleVersion"); p && p->as_string()) info.bundle_version = *p->as_string();
                 if (auto* p = elem.find("ApplicationType"); p && p->as_string()) info.app_type = *p->as_string();
                 if (auto* p = elem.find("Path"); p && p->as_string()) info.path = *p->as_string();
+                if (auto* p = elem.find("UIFileSharingEnabled"); p && p->as_bool()) info.file_sharing_enabled = *p->as_bool();
                 if (!info.bundle_id.empty()) out_apps.push_back(std::move(info));
             }
         }
@@ -179,6 +182,110 @@ idevice_status_t InstallProxyClient::browse_apps(
     return IDEVICE_OK;
 }
 
+idevice_status_t InstallProxyClient::run_command_stream(
+    const std::string& req_xml,
+    InstallProgressCallback cb,
+    uint32_t timeout_ms)
+{
+    if (!conn_) return IDEVICE_ERR_CLOSED;
+    std::vector<uint8_t> pkt(4 + req_xml.size());
+    write_be32(pkt.data(), static_cast<uint32_t>(req_xml.size()));
+    std::memcpy(pkt.data() + 4, req_xml.data(), req_xml.size());
+
+    size_t sent = 0;
+    idevice_status_t st = conn_->send(pkt, sent, timeout_ms);
+    if (st != IDEVICE_OK) return st;
+
+    while (true) {
+        uint8_t len_buf[4] = {};
+        if (!recv_exact_inst(*conn_, len_buf, sizeof(len_buf), timeout_ms, st)) {
+            return st == IDEVICE_OK ? IDEVICE_ERR_CLOSED : st;
+        }
+        const uint32_t rlen = read_be32(len_buf);
+        if (rlen == 0 || rlen > 16 * 1024 * 1024) return IDEVICE_ERR_PROTOCOL;
+
+        std::vector<uint8_t> raw(rlen);
+        if (!recv_exact_inst(*conn_, raw.data(), rlen, timeout_ms, st)) {
+            return st == IDEVICE_OK ? IDEVICE_ERR_CLOSED : st;
+        }
+        auto parsed = plist_parse(raw);
+        if (!parsed || !parsed->is_dict()) return IDEVICE_ERR_PROTOCOL;
+        if (parsed->find("Error") != nullptr) return IDEVICE_ERR_PROTOCOL;
+
+        int pct = 0;
+        std::string status_str;
+        if (auto* p = parsed->find("PercentComplete"); p && p->as_int()) {
+            pct = static_cast<int>(*p->as_int());
+        }
+        if (auto* s = parsed->find("Status"); s && s->as_string()) {
+            status_str = *s->as_string();
+        }
+        if (cb) cb(status_str == "Complete" ? 100 : pct, status_str);
+        if (status_str == "Complete" || status_str.empty()) break;
+    }
+    return IDEVICE_OK;
+}
+
+idevice_status_t InstallProxyClient::install_ipa(
+    std::shared_ptr<MuxSession> session,
+    const std::string& local_ipa_path,
+    InstallProgressCallback cb,
+    uint32_t timeout_ms)
+{
+    if (!session || local_ipa_path.empty()) return IDEVICE_ERR_INVALID_ARG;
+
+    std::string filename = local_ipa_path;
+    auto slash = filename.find_last_of("/\\");
+    if (slash != std::string::npos) filename = filename.substr(slash + 1);
+    if (filename.empty()) filename = "package.ipa";
+
+    /* Stage .ipa into /PublicStaging/<filename> via AFC */
+    idevice_status_t err = IDEVICE_OK;
+    auto afc = AfcClient::connect(session, timeout_ms, &err);
+    if (!afc) return err;
+    (void)afc->make_directory("/PublicStaging", timeout_ms);
+    const std::string remote_stage = "/PublicStaging/" + filename;
+    if (cb) cb(10, "Uploading " + filename + " to /PublicStaging");
+    err = afc->push_file(local_ipa_path, remote_stage, nullptr, timeout_ms);
+    if (err != IDEVICE_OK) return err;
+
+    PlistDict opts;
+    opts["PackageType"] = "Developer";
+
+    PlistDict req;
+    req["Command"]       = "Install";
+    req["PackagePath"]   = remote_stage;
+    req["ClientOptions"] = PlistValue(std::move(opts));
+    return run_command_stream(plist_to_xml(PlistValue(std::move(req))), std::move(cb), timeout_ms);
+}
+
+idevice_status_t InstallProxyClient::uninstall_app(
+    std::string_view bundle_id,
+    InstallProgressCallback cb,
+    uint32_t timeout_ms)
+{
+    if (bundle_id.empty()) return IDEVICE_ERR_INVALID_ARG;
+    PlistDict req;
+    req["Command"]               = "Uninstall";
+    req["ApplicationIdentifier"] = std::string(bundle_id);
+    return run_command_stream(plist_to_xml(PlistValue(std::move(req))), std::move(cb), timeout_ms);
+}
+
+idevice_status_t InstallProxyClient::archive_app(
+    std::string_view bundle_id,
+    InstallProgressCallback cb,
+    uint32_t timeout_ms)
+{
+    if (bundle_id.empty()) return IDEVICE_ERR_INVALID_ARG;
+    PlistDict opts;
+    opts["ArchiveType"] = "ApplicationOnly";
+    PlistDict req;
+    req["Command"]               = "Archive";
+    req["ApplicationIdentifier"] = std::string(bundle_id);
+    req["ClientOptions"]         = PlistValue(std::move(opts));
+    return run_command_stream(plist_to_xml(PlistValue(std::move(req))), std::move(cb), timeout_ms);
+}
+
 std::string InstallProxyClient::to_json(const std::vector<InstalledAppInfo>& apps) {
     std::ostringstream os;
     os << "[\n";
@@ -188,7 +295,8 @@ std::string InstallProxyClient::to_json(const std::vector<InstalledAppInfo>& app
            << "\",\"display_name\":\"" << json_escape(a.display_name)
            << "\",\"version\":\"" << json_escape(a.short_version.empty() ? a.bundle_version : a.short_version)
            << "\",\"type\":\"" << json_escape(a.app_type)
-           << "\",\"path\":\"" << json_escape(a.path) << "\"}"
+           << "\",\"file_sharing\":" << (a.file_sharing_enabled ? "true" : "false")
+           << ",\"path\":\"" << json_escape(a.path) << "\"}"
            << (i + 1 < apps.size() ? "," : "") << "\n";
     }
     os << "]\n";
@@ -197,13 +305,14 @@ std::string InstallProxyClient::to_json(const std::vector<InstalledAppInfo>& app
 
 std::string InstallProxyClient::to_csv(const std::vector<InstalledAppInfo>& apps) {
     std::ostringstream os;
-    os << "BundleID,DisplayName,Version,Type,Path\n";
+    os << "BundleID,DisplayName,Version,Type,Path,FileSharing\n";
     for (const auto& a : apps) {
         os << csv_escape(a.bundle_id) << ","
            << csv_escape(a.display_name) << ","
            << csv_escape(a.short_version.empty() ? a.bundle_version : a.short_version) << ","
            << csv_escape(a.app_type) << ","
-           << csv_escape(a.path) << "\n";
+           << csv_escape(a.path) << ","
+           << (a.file_sharing_enabled ? "true" : "false") << "\n";
     }
     return os.str();
 }

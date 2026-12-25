@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ciderbus VERSION 1.2.0 LANGUAGES C CXX)
+project(ciderbus VERSION 1.3.0 LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -10,6 +10,7 @@ set(CMAKE_CXX_EXTENSIONS OFF)
 option(IDEVICE_BUILD_TESTS  "Build unit and integration test suite" ON)
 option(IDEVICE_BUILD_SHARED "Build shared library / Windows DLL"    ON)
 option(IDEVICE_USE_LIBUSB   "Link against libusb-1.0 when available" ON)
+option(IDEVICE_USE_OPENSSL  "Link against OpenSSL on POSIX when available" ON)
 
 find_package(Threads REQUIRED)
 
@@ -21,6 +22,14 @@ if(IDEVICE_USE_LIBUSB AND NOT CMAKE_CROSSCOMPILING)
         if(LIBUSB_FOUND)
             set(IDEVICE_HAS_LIBUSB TRUE)
         endif()
+    endif()
+endif()
+
+set(IDEVICE_HAS_OPENSSL FALSE)
+if(IDEVICE_USE_OPENSSL AND NOT WIN32 AND NOT CMAKE_CROSSCOMPILING)
+    find_package(OpenSSL QUIET)
+    if(OpenSSL_FOUND)
+        set(IDEVICE_HAS_OPENSSL TRUE)
     endif()
 endif()
 
@@ -63,14 +72,22 @@ set(IDEVICE_CORE_SOURCES
     src/protocol/plist.cpp
     src/protocol/usbmux_usb.cpp
     src/protocol/pcap_writer.cpp
+    src/protocol/tls_session.cpp
     src/protocol/lockdown.cpp
     src/protocol/afc.cpp
+    src/protocol/mobilebackup2.cpp
+    src/protocol/house_arrest.cpp
+    src/protocol/screenshotr.cpp
+    src/protocol/crash_report.cpp
+    src/protocol/dev_tools.cpp
+    src/protocol/profiles_and_gps.cpp
     src/protocol/syslog_relay.cpp
     src/protocol/diagnostics.cpp
     src/protocol/install_proxy.cpp
     src/protocol/recovery.cpp
     src/protocol/dfu.cpp
     src/daemon/hotplug.cpp
+    src/daemon/mdns_discovery.cpp
     src/daemon/port_proxy.cpp
     src/daemon/mux_daemon.cpp
     src/api/idevice_driver.cpp
@@ -91,11 +108,16 @@ if(IDEVICE_HAS_LIBUSB)
     target_link_libraries(idevice_driver PRIVATE PkgConfig::LIBUSB)
 endif()
 
+if(IDEVICE_HAS_OPENSSL)
+    target_compile_definitions(idevice_driver PRIVATE IDEVICE_HAVE_OPENSSL=1)
+    target_link_libraries(idevice_driver PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+endif()
+
 target_link_libraries(idevice_driver
     PUBLIC
         Threads::Threads
     PRIVATE
-        $<$<BOOL:${WIN32}>:setupapi;ws2_32>
+        $<$<BOOL:${WIN32}>:setupapi;ws2_32;secur32;crypt32;advapi32>
 )
 
 if(WIN32)
@@ -129,11 +151,15 @@ if(IDEVICE_BUILD_SHARED)
         target_compile_definitions(idevice_driver_shared PRIVATE IDEVICE_HAVE_LIBUSB=1)
         target_link_libraries(idevice_driver_shared PRIVATE PkgConfig::LIBUSB)
     endif()
+    if(IDEVICE_HAS_OPENSSL)
+        target_compile_definitions(idevice_driver_shared PRIVATE IDEVICE_HAVE_OPENSSL=1)
+        target_link_libraries(idevice_driver_shared PRIVATE OpenSSL::SSL OpenSSL::Crypto)
+    endif()
     target_link_libraries(idevice_driver_shared
         PUBLIC
             Threads::Threads
         PRIVATE
-            $<$<BOOL:${WIN32}>:setupapi;ws2_32>
+            $<$<BOOL:${WIN32}>:setupapi;ws2_32;secur32;crypt32;advapi32>
     )
     if(WIN32)
         target_compile_definitions(idevice_driver_shared PRIVATE _WIN32_WINNT=0x0501 WINVER=0x0501)
@@ -155,7 +181,7 @@ else()
     add_executable(idevice-usbmuxd src/daemon/main.cpp)
 endif()
 target_include_directories(idevice-usbmuxd PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(idevice-usbmuxd PRIVATE idevice_driver $<$<BOOL:${WIN32}>:advapi32>)
+target_link_libraries(idevice-usbmuxd PRIVATE idevice_driver $<$<BOOL:${WIN32}>:advapi32;secur32;crypt32;ws2_32>)
 if(WIN32)
     target_compile_definitions(idevice-usbmuxd PRIVATE _WIN32_WINNT=0x0501 WINVER=0x0501)
 endif()
@@ -163,7 +189,7 @@ if(MINGW)
     target_link_options(idevice-usbmuxd PRIVATE ${IDEVICE_WINXP_EXE_FLAGS})
 endif()
 
-# Native Windows XP SP3 - Windows 11 Win32 Tabbed GUI & Explorer Shell Namespace Extension
+# Native Windows XP SP3 - Windows 11 Win32 Tabbed GUI & Explorer Shell Namespace Extension v2
 if(WIN32)
     if(MINGW)
         add_executable(CiderBusGUI WIN32 src/gui/ciderbus_gui.cpp resources/ciderbus_gui.rc $<TARGET_OBJECTS:idevice_winxp_compat>)
@@ -174,7 +200,7 @@ if(WIN32)
     target_include_directories(CiderBusGUI PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_compile_definitions(CiderBusGUI PRIVATE _WIN32_WINNT=0x0501 WINVER=0x0501)
     target_link_libraries(CiderBusGUI PRIVATE
-        idevice_driver comctl32 comdlg32 shell32 user32 gdi32 advapi32 ws2_32
+        idevice_driver comctl32 comdlg32 shell32 user32 gdi32 advapi32 ws2_32 secur32 crypt32
     )
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(CiderBusGUI PRIVATE -Wall -Wextra)
@@ -200,7 +226,7 @@ if(WIN32)
     target_include_directories(CiderBusShell PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
     target_compile_definitions(CiderBusShell PRIVATE _WIN32_WINNT=0x0501 WINVER=0x0501)
     target_link_libraries(CiderBusShell PRIVATE
-        idevice_driver ole32 uuid shell32 comdlg32 user32 advapi32 setupapi ws2_32
+        idevice_driver ole32 uuid shell32 comdlg32 user32 gdi32 advapi32 setupapi ws2_32 secur32 crypt32
     )
     if(CMAKE_CXX_COMPILER_ID MATCHES "GNU|Clang")
         target_compile_options(CiderBusShell PRIVATE -Wall -Wextra)
@@ -217,7 +243,7 @@ if(IDEVICE_BUILD_TESTS)
             add_executable(${name} ${ARGN})
         endif()
         target_include_directories(${name} PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-        target_link_libraries(${name} PRIVATE idevice_driver $<$<BOOL:${WIN32}>:ws2_32>)
+        target_link_libraries(${name} PRIVATE idevice_driver $<$<BOOL:${WIN32}>:ws2_32;secur32;crypt32>)
         if(WIN32)
             target_compile_definitions(${name} PRIVATE _WIN32_WINNT=0x0501 WINVER=0x0501)
         endif()
@@ -237,10 +263,11 @@ if(IDEVICE_BUILD_TESTS)
     idevice_add_test(test_v11_features       tests/test_v11_features.cpp)
     idevice_add_test(test_v11_fixes          tests/test_v11_fixes.cpp)
     idevice_add_test(test_v12_features       tests/test_v12_features.cpp)
+    idevice_add_test(test_v13_features       tests/test_v13_features.cpp)
 
     if(WIN32)
         idevice_add_test(test_shell_namespace tests/test_shell_namespace.cpp)
-        target_link_libraries(test_shell_namespace PRIVATE ole32 uuid shell32)
+        target_link_libraries(test_shell_namespace PRIVATE ole32 uuid shell32 gdi32)
     endif()
 
     # Pure C11 ABI & header compatibility test

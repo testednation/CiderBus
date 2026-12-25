@@ -35,22 +35,31 @@
 
 #include "idevice/idevice_driver.hpp"
 #include "../daemon/hotplug.hpp"
+#include "../daemon/mdns_discovery.hpp"
 #include "../daemon/mux_daemon.hpp"
 #include "../daemon/port_proxy.hpp"
 #include "../protocol/afc.hpp"
+#include "../protocol/crash_report.hpp"
+#include "../protocol/dev_tools.hpp"
 #include "../protocol/dfu.hpp"
 #include "../protocol/diagnostics.hpp"
+#include "../protocol/house_arrest.hpp"
 #include "../protocol/install_proxy.hpp"
 #include "../protocol/lockdown.hpp"
+#include "../protocol/mobilebackup2.hpp"
 #include "../protocol/pcap_writer.hpp"
+#include "../protocol/profiles_and_gps.hpp"
 #include "../protocol/recovery.hpp"
+#include "../protocol/screenshotr.hpp"
 #include "../protocol/syslog_relay.hpp"
 #include "../shell/ciderbus_shell_guid.h"
 #include "../transport/mock_transport.hpp"
+#include "../transport/win_ioctl_transport.hpp"
 
 namespace {
 
 constexpr int  IDI_CIDERBUS    = 101;
+constexpr int  kNumTabs        = 6;
 constexpr UINT WM_APP_TRAY     = WM_APP + 1;
 constexpr UINT WM_APP_HOTPLUG  = WM_APP + 2;
 constexpr UINT WM_APP_LOG      = WM_APP + 3;
@@ -66,6 +75,7 @@ enum ControlId : int {
     IDC_BTN_MIN_TRAY       = 104,
     IDC_LIST_DEVICES       = 105,
     IDC_TAB_MAIN           = 106,
+    IDC_CHK_DARK           = 107,
 
     /* Tab 0: Devices & Shell */
     IDC_T0_GRP_LOCK        = 200,
@@ -83,6 +93,8 @@ enum ControlId : int {
     IDC_BTN_SHELL_OPEN     = 212,
     IDC_CHK_SHELL_MOCK     = 213,
     IDC_T0_LBL_SHELL2      = 214,
+    IDC_BTN_DRIVER_WIZ     = 215,
+    IDC_BTN_WIFI_SCAN      = 216,
 
     /* Tab 1: Daemon & Multi-Proxy */
     IDC_T1_GRP_DAEMON      = 300,
@@ -136,8 +148,25 @@ enum ControlId : int {
     IDC_BTN_APPS_LIST      = 513,
     IDC_BTN_APPS_JSON      = 514,
     IDC_BTN_APPS_CSV       = 515,
+    IDC_BTN_IPA_INSTALL    = 516,
 
-    /* Tab 4: Recovery & DFU */
+    /* Tab 4: Backup, Media & Dev Tools (v1.3.0) */
+    IDC_T5_GRP_BKP         = 650,
+    IDC_BTN_BACKUP_NOW     = 651,
+    IDC_BTN_BACKUP_RESTORE = 652,
+    IDC_BTN_SCREENSHOT     = 653,
+    IDC_BTN_CRASH_ZIP      = 654,
+    IDC_T5_GRP_DEV         = 655,
+    IDC_BTN_DDI_MOUNT      = 656,
+    IDC_BTN_PROCS          = 657,
+    IDC_BTN_PROFILES       = 658,
+    IDC_T5_LBL_GPS         = 659,
+    IDC_EDIT_GPS_LAT       = 660,
+    IDC_EDIT_GPS_LON       = 661,
+    IDC_BTN_GPS_SET        = 662,
+    IDC_BTN_GPS_CLEAR      = 663,
+
+    /* Tab 5: Recovery & DFU */
     IDC_T4_GRP_REC         = 600,
     IDC_T4_LBL_CMD         = 601,
     IDC_EDIT_REC_CMD       = 602,
@@ -188,13 +217,16 @@ struct AppState {
     HFONT mono_font = nullptr;
     HICON icon_big = nullptr;
     HICON icon_small = nullptr;
+    HBRUSH dark_bg_brush = nullptr;
+    HBRUSH dark_edit_brush = nullptr;
+    bool   dark_mode = false;
     NOTIFYICONDATAA nid{};
     bool tray_added = false;
 
     bool use_mock = false;
     int  initial_tab = 0;
     int  current_tab = 0;
-    std::vector<int> tab_controls[5];
+    std::vector<int> tab_controls[kNumTabs];
 
     std::shared_ptr<idevice::DriverContext> ctx;
     std::unique_ptr<idevice::HotplugMonitor> hotplug;
@@ -669,6 +701,39 @@ std::string browse_file_dialog(bool save_mode, const char* filter, const std::st
     return ok ? std::string(path) : std::string{};
 }
 
+void init_dpi_awareness() {
+    HMODULE u32 = GetModuleHandleA("user32.dll");
+    if (!u32) return;
+    using PfnDpiCtx = BOOL(WINAPI*)(HANDLE);
+    auto pCtx = reinterpret_cast<PfnDpiCtx>(reinterpret_cast<void*>(GetProcAddress(u32, "SetProcessDpiAwarenessContext")));
+    if (pCtx) {
+        /* DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2 = (HANDLE)-4 */
+        if (pCtx(reinterpret_cast<HANDLE>(static_cast<INT_PTR>(-4)))) return;
+    }
+    using PfnDpiAware = BOOL(WINAPI*)();
+    auto pAware = reinterpret_cast<PfnDpiAware>(reinterpret_cast<void*>(GetProcAddress(u32, "SetProcessDPIAware")));
+    if (pAware) pAware();
+}
+
+void apply_dark_mode(HWND hwnd, bool enable) {
+    g_app.dark_mode = enable;
+    HMODULE dwm = LoadLibraryA("dwmapi.dll");
+    if (dwm) {
+        using PfnDwmSet = HRESULT(WINAPI*)(HWND, DWORD, LPCVOID, DWORD);
+        auto pSet = reinterpret_cast<PfnDwmSet>(reinterpret_cast<void*>(GetProcAddress(dwm, "DwmSetWindowAttribute")));
+        if (pSet) {
+            BOOL val = enable ? TRUE : FALSE;
+            /* DWMWA_USE_IMMERSIVE_DARK_MODE (20 on Win10 2004+/Win11, 19 on Win10 1903) */
+            if (FAILED(pSet(hwnd, 20, &val, sizeof(val)))) {
+                pSet(hwnd, 19, &val, sizeof(val));
+            }
+        }
+        FreeLibrary(dwm);
+    }
+    InvalidateRect(hwnd, nullptr, TRUE);
+    RedrawWindow(hwnd, nullptr, nullptr, RDW_ERASE | RDW_INVALIDATE | RDW_ALLCHILDREN);
+}
+
 HWND add_ctrl(const char* cls, const char* text, DWORD style,
               int x, int y, int w, int h, int id, HFONT font = nullptr, int tab_idx = -1)
 {
@@ -677,16 +742,16 @@ HWND add_ctrl(const char* cls, const char* text, DWORD style,
         x, y, w, h, g_app.hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(id)),
         GetModuleHandleA(nullptr), nullptr);
     SendMessageA(child, WM_SETFONT, reinterpret_cast<WPARAM>(font ? font : g_app.ui_font), TRUE);
-    if (tab_idx >= 0 && tab_idx < 5) {
+    if (tab_idx >= 0 && tab_idx < kNumTabs) {
         g_app.tab_controls[tab_idx].push_back(id);
     }
     return child;
 }
 
 void select_tab(int idx) {
-    if (idx < 0 || idx >= 5) return;
+    if (idx < 0 || idx >= kNumTabs) return;
     g_app.current_tab = idx;
-    for (int t = 0; t < 5; ++t) {
+    for (int t = 0; t < kNumTabs; ++t) {
         int cmd = (t == idx) ? SW_SHOW : SW_HIDE;
         for (int id : g_app.tab_controls[t]) {
             HWND h = GetDlgItem(g_app.hwnd, id);
@@ -697,6 +762,8 @@ void select_tab(int idx) {
 
 void create_ui(HWND hwnd) {
     g_app.hwnd = hwnd;
+    g_app.dark_bg_brush   = CreateSolidBrush(RGB(30, 34, 42));
+    g_app.dark_edit_brush = CreateSolidBrush(RGB(43, 48, 59));
 
     g_app.ui_font = CreateFontA(
         -12, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
@@ -709,8 +776,9 @@ void create_ui(HWND hwnd) {
         DEFAULT_QUALITY, FIXED_PITCH | FF_MODERN, "Courier New");
 
     /* Top Toolbar */
-    add_ctrl("BUTTON", "Use Mock Simulator (Demo Mode)", BS_AUTOCHECKBOX, 14, 10, 224, 22, IDC_CHK_MOCK);
-    add_ctrl("BUTTON", "Auto-Hotplug Watch",             BS_AUTOCHECKBOX, 246, 10, 155, 22, IDC_CHK_HOTPLUG);
+    add_ctrl("BUTTON", "Use Mock Simulator (Demo Mode)", BS_AUTOCHECKBOX, 14,  10, 218, 22, IDC_CHK_MOCK);
+    add_ctrl("BUTTON", "Auto-Hotplug Watch",             BS_AUTOCHECKBOX, 238, 10, 148, 22, IDC_CHK_HOTPLUG);
+    add_ctrl("BUTTON", "Dark Mode",                      BS_AUTOCHECKBOX, 394, 10, 96,  22, IDC_CHK_DARK);
     add_ctrl("BUTTON", "Refresh Devices",                BS_PUSHBUTTON,   562, 7,  126, 26, IDC_BTN_REFRESH);
     add_ctrl("BUTTON", "Minimize to Tray",               BS_PUSHBUTTON,   696, 7,  124, 26, IDC_BTN_MIN_TRAY);
 
@@ -719,16 +787,17 @@ void create_ui(HWND hwnd) {
     add_ctrl("LISTBOX", "", WS_BORDER | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
              24, 58, 784, 78, IDC_LIST_DEVICES, g_app.mono_font);
 
-    /* Win32 Tab Control */
+    /* Win32 6-Tab Control */
     HWND hTab = add_ctrl(WC_TABCONTROLA, "", TCS_TABS | WS_CLIPSIBLINGS, 12, 154, 808, 294, IDC_TAB_MAIN);
-    const char* kTabTitles[5] = {
+    const char* kTabTitles[kNumTabs] = {
         "Devices && Shell",
-        "Daemon && Multi-Proxy",
-        "AFC File Browser",
+        "Daemon && Proxy",
+        "AFC Browser",
         "Syslog, Diag && Apps",
+        "Backup, Media && Dev",
         "Recovery && DFU"
     };
-    for (int i = 0; i < 5; ++i) {
+    for (int i = 0; i < kNumTabs; ++i) {
         TCITEMA ti{};
         ti.mask    = TCIF_TEXT;
         ti.pszText = const_cast<LPSTR>(kTabTitles[i]);
@@ -736,19 +805,21 @@ void create_ui(HWND hwnd) {
     }
 
     /* ================= TAB 0: Devices, Pairing & Explorer Shell ================= */
-    add_ctrl("BUTTON", "Lockdown, Pairing && Mode Controls", BS_GROUPBOX, 24, 188, 784, 114, IDC_T0_GRP_LOCK, nullptr, 0);
-    add_ctrl("BUTTON", "Device Info (Lockdown)", BS_PUSHBUTTON, 38,  214, 174, 28, IDC_BTN_INFO,      nullptr, 0);
-    add_ctrl("BUTTON", "Copy UDID / ECID",       BS_PUSHBUTTON, 222, 214, 150, 28, IDC_BTN_COPY_ID,   nullptr, 0);
-    add_ctrl("BUTTON", "Pair Device",            BS_PUSHBUTTON, 382, 214, 130, 28, IDC_BTN_PAIR,      nullptr, 0);
-    add_ctrl("BUTTON", "Unpair Device",          BS_PUSHBUTTON, 522, 214, 130, 28, IDC_BTN_UNPAIR,    nullptr, 0);
+    add_ctrl("BUTTON", "Lockdown, TLS Pairing, Driver Coexistence && Wi-Fi Sync", BS_GROUPBOX, 24, 188, 784, 114, IDC_T0_GRP_LOCK, nullptr, 0);
+    add_ctrl("BUTTON", "Device Info (Lockdown)", BS_PUSHBUTTON, 38,  214, 174, 28, IDC_BTN_INFO,       nullptr, 0);
+    add_ctrl("BUTTON", "Copy UDID / ECID",       BS_PUSHBUTTON, 222, 214, 144, 28, IDC_BTN_COPY_ID,    nullptr, 0);
+    add_ctrl("BUTTON", "Pair (X.509/TLS)",       BS_PUSHBUTTON, 376, 214, 134, 28, IDC_BTN_PAIR,       nullptr, 0);
+    add_ctrl("BUTTON", "Unpair Device",          BS_PUSHBUTTON, 520, 214, 124, 28, IDC_BTN_UNPAIR,     nullptr, 0);
+    add_ctrl("BUTTON", "Driver Wizard",          BS_PUSHBUTTON, 654, 214, 138, 28, IDC_BTN_DRIVER_WIZ, nullptr, 0);
 
-    add_ctrl("BUTTON", "Enter Recovery",         BS_PUSHBUTTON, 38,  254, 174, 28, IDC_BTN_ENTER_REC, nullptr, 0);
-    add_ctrl("BUTTON", "Exit Recovery",          BS_PUSHBUTTON, 222, 254, 150, 28, IDC_BTN_EXIT_REC,  nullptr, 0);
-    add_ctrl("BUTTON", "Battery Health (Quick)", BS_PUSHBUTTON, 382, 254, 170, 28, IDC_BTN_QUICK_BAT, nullptr, 0);
+    add_ctrl("BUTTON", "Enter Recovery",         BS_PUSHBUTTON, 38,  254, 174, 28, IDC_BTN_ENTER_REC,  nullptr, 0);
+    add_ctrl("BUTTON", "Exit Recovery",          BS_PUSHBUTTON, 222, 254, 144, 28, IDC_BTN_EXIT_REC,   nullptr, 0);
+    add_ctrl("BUTTON", "Battery Health (Quick)", BS_PUSHBUTTON, 376, 254, 168, 28, IDC_BTN_QUICK_BAT,  nullptr, 0);
+    add_ctrl("BUTTON", "Wi-Fi Sync Scan (mDNS)", BS_PUSHBUTTON, 554, 254, 238, 28, IDC_BTN_WIFI_SCAN,  nullptr, 0);
 
-    add_ctrl("BUTTON", "Windows Explorer Shell Namespace Extension (CiderBusShell.dll)", BS_GROUPBOX,
+    add_ctrl("BUTTON", "Windows Explorer Shell Namespace Extension v2 (CiderBusShell.dll)", BS_GROUPBOX,
              24, 312, 784, 122, IDC_T0_GRP_SHELL, nullptr, 0);
-    add_ctrl("STATIC", "Embed 'CiderBus Apple Devices' directly inside My Computer / This PC to browse iDevice AFC files in Explorer.",
+    add_ctrl("STATIC", "Embed 'CiderBus Apple Devices' inside My Computer / This PC with Drag && Drop, DCIM Thumbnails, App Docs && Crash Logs.",
              0, 38, 336, 756, 18, IDC_T0_LBL_SHELL1, nullptr, 0);
     add_ctrl("BUTTON", "Register in Explorer",   BS_PUSHBUTTON,   38,  362, 160, 28, IDC_BTN_SHELL_REG,   nullptr, 0);
     add_ctrl("BUTTON", "Unregister",             BS_PUSHBUTTON,   208, 362, 118, 28, IDC_BTN_SHELL_UNREG, nullptr, 0);
@@ -816,36 +887,57 @@ void create_ui(HWND hwnd) {
     add_ctrl("BUTTON", "Sleep Device",    BS_PUSHBUTTON, 348, 298, 140, 28, IDC_BTN_DIAG_SLEEP,    nullptr, 3);
     add_ctrl("BUTTON", "Shutdown Device", BS_PUSHBUTTON, 498, 298, 150, 28, IDC_BTN_DIAG_SHUTDOWN, nullptr, 3);
 
-    add_ctrl("BUTTON", "Installed Apps Inspector (com.apple.mobile.installation_proxy)", BS_GROUPBOX,
+    add_ctrl("BUTTON", "Installed Apps, IPA Sideloading && Export (installation_proxy)", BS_GROUPBOX,
              24, 350, 784, 84, IDC_T3_GRP_APPS, nullptr, 3);
-    add_ctrl("STATIC", "App Type:", 0, 38, 384, 68, 18, IDC_T3_LBL_APPS, nullptr, 3);
-    HWND hCmb = add_ctrl("COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL, 110, 380, 120, 100, IDC_CMB_APP_TYPE, nullptr, 3);
+    add_ctrl("STATIC", "App Type:", 0, 38, 384, 64, 18, IDC_T3_LBL_APPS, nullptr, 3);
+    HWND hCmb = add_ctrl("COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL, 104, 380, 100, 100, IDC_CMB_APP_TYPE, nullptr, 3);
     SendMessageA(hCmb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("Any"));
     SendMessageA(hCmb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("User"));
     SendMessageA(hCmb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("System"));
     SendMessageA(hCmb, CB_SETCURSEL, 0, 0);
-    add_ctrl("BUTTON", "List Installed Apps", BS_PUSHBUTTON, 244, 378, 154, 28, IDC_BTN_APPS_LIST, nullptr, 3);
-    add_ctrl("BUTTON", "Export JSON...",      BS_PUSHBUTTON, 408, 378, 130, 28, IDC_BTN_APPS_JSON, nullptr, 3);
-    add_ctrl("BUTTON", "Export CSV...",       BS_PUSHBUTTON, 548, 378, 130, 28, IDC_BTN_APPS_CSV,  nullptr, 3);
+    add_ctrl("BUTTON", "List Apps",      BS_PUSHBUTTON, 214, 378, 114, 28, IDC_BTN_APPS_LIST,   nullptr, 3);
+    add_ctrl("BUTTON", "Install IPA...", BS_PUSHBUTTON, 336, 378, 126, 28, IDC_BTN_IPA_INSTALL, nullptr, 3);
+    add_ctrl("BUTTON", "Export JSON...", BS_PUSHBUTTON, 470, 378, 120, 28, IDC_BTN_APPS_JSON,   nullptr, 3);
+    add_ctrl("BUTTON", "Export CSV...",  BS_PUSHBUTTON, 598, 378, 120, 28, IDC_BTN_APPS_CSV,    nullptr, 3);
 
-    /* ================= TAB 4: Recovery & DFU ================= */
-    add_ctrl("BUTTON", "Recovery Mode (iBoot)", BS_GROUPBOX, 24, 188, 784, 114, IDC_T4_GRP_REC, nullptr, 4);
-    add_ctrl("STATIC", "iBoot Cmd/Var:", 0, 38, 216, 92, 18, IDC_T4_LBL_CMD, nullptr, 4);
-    add_ctrl("EDIT", "build-version", WS_BORDER | ES_AUTOHSCROLL, 132, 213, 390, 22, IDC_EDIT_REC_CMD, nullptr, 4);
-    add_ctrl("BUTTON", "Send iBoot Cmd", BS_PUSHBUTTON, 532, 211, 132, 26, IDC_BTN_REC_SEND,   nullptr, 4);
-    add_ctrl("BUTTON", "GetEnv",         BS_PUSHBUTTON, 672, 211, 120, 26, IDC_BTN_REC_GETENV, nullptr, 4);
+    /* ================= TAB 4: Backup, Media & Developer Toolkit (v1.3.0) ================= */
+    add_ctrl("BUTTON", "Local Backup (MobileBackup2), Live Screenshot && Crash Reports", BS_GROUPBOX,
+             24, 188, 784, 108, IDC_T5_GRP_BKP, nullptr, 4);
+    add_ctrl("BUTTON", "Backup Device Now",      BS_PUSHBUTTON, 38,  218, 174, 28, IDC_BTN_BACKUP_NOW,     nullptr, 4);
+    add_ctrl("BUTTON", "Restore Local Backup",   BS_PUSHBUTTON, 222, 218, 174, 28, IDC_BTN_BACKUP_RESTORE, nullptr, 4);
+    add_ctrl("BUTTON", "Capture Screenshot...",  BS_PUSHBUTTON, 406, 218, 180, 28, IDC_BTN_SCREENSHOT,     nullptr, 4);
+    add_ctrl("BUTTON", "Export Crash Logs ZIP",  BS_PUSHBUTTON, 596, 218, 196, 28, IDC_BTN_CRASH_ZIP,      nullptr, 4);
 
-    add_ctrl("STATIC", "Image File:", 0, 38, 256, 92, 18, IDC_T4_LBL_IMG, nullptr, 4);
-    add_ctrl("EDIT", "", WS_BORDER | ES_AUTOHSCROLL, 132, 253, 390, 22, IDC_EDIT_IMG_PATH, nullptr, 4);
-    add_ctrl("BUTTON", "Browse...",       BS_PUSHBUTTON, 532, 251, 100, 26, IDC_BTN_BROWSE_IMG, nullptr, 4);
-    add_ctrl("BUTTON", "Recovery Upload", BS_PUSHBUTTON, 640, 251, 152, 26, IDC_BTN_REC_UPLOAD, nullptr, 4);
+    add_ctrl("BUTTON", "Developer Disk Image, Processes, Profiles && GPS Simulator", BS_GROUPBOX,
+             24, 306, 784, 128, IDC_T5_GRP_DEV, nullptr, 4);
+    add_ctrl("BUTTON", "Mount Dev Image...",     BS_PUSHBUTTON, 38,  334, 174, 28, IDC_BTN_DDI_MOUNT,      nullptr, 4);
+    add_ctrl("BUTTON", "List Running Processes", BS_PUSHBUTTON, 222, 334, 180, 28, IDC_BTN_PROCS,          nullptr, 4);
+    add_ctrl("BUTTON", "List Device Profiles",   BS_PUSHBUTTON, 412, 334, 174, 28, IDC_BTN_PROFILES,       nullptr, 4);
 
-    add_ctrl("BUTTON", "DFU Mode (SecureROM USB DFU 1.1)", BS_GROUPBOX, 24, 312, 784, 116, IDC_T4_GRP_DFU, nullptr, 4);
-    add_ctrl("BUTTON", "DFU Status",     BS_PUSHBUTTON, 38,  342, 150, 28, IDC_BTN_DFU_STATUS, nullptr, 4);
-    add_ctrl("BUTTON", "DFU Send Image", BS_PUSHBUTTON, 198, 342, 160, 28, IDC_BTN_DFU_SEND,   nullptr, 4);
-    add_ctrl("BUTTON", "DFU Abort",      BS_PUSHBUTTON, 368, 342, 140, 28, IDC_BTN_DFU_ABORT,  nullptr, 4);
+    add_ctrl("STATIC", "GPS Lat/Lon:", 0, 38, 382, 82, 18, IDC_T5_LBL_GPS, nullptr, 4);
+    add_ctrl("EDIT", "37.334900",   WS_BORDER | ES_AUTOHSCROLL, 124, 379, 110, 22, IDC_EDIT_GPS_LAT, nullptr, 4);
+    add_ctrl("EDIT", "-122.009000", WS_BORDER | ES_AUTOHSCROLL, 242, 379, 116, 22, IDC_EDIT_GPS_LON, nullptr, 4);
+    add_ctrl("BUTTON", "Simulate GPS", BS_PUSHBUTTON, 368, 376, 128, 28, IDC_BTN_GPS_SET,   nullptr, 4);
+    add_ctrl("BUTTON", "Clear GPS",    BS_PUSHBUTTON, 506, 376, 112, 28, IDC_BTN_GPS_CLEAR, nullptr, 4);
+
+    /* ================= TAB 5: Recovery & DFU ================= */
+    add_ctrl("BUTTON", "Recovery Mode (iBoot)", BS_GROUPBOX, 24, 188, 784, 114, IDC_T4_GRP_REC, nullptr, 5);
+    add_ctrl("STATIC", "iBoot Cmd/Var:", 0, 38, 216, 92, 18, IDC_T4_LBL_CMD, nullptr, 5);
+    add_ctrl("EDIT", "build-version", WS_BORDER | ES_AUTOHSCROLL, 132, 213, 390, 22, IDC_EDIT_REC_CMD, nullptr, 5);
+    add_ctrl("BUTTON", "Send iBoot Cmd", BS_PUSHBUTTON, 532, 211, 132, 26, IDC_BTN_REC_SEND,   nullptr, 5);
+    add_ctrl("BUTTON", "GetEnv",         BS_PUSHBUTTON, 672, 211, 120, 26, IDC_BTN_REC_GETENV, nullptr, 5);
+
+    add_ctrl("STATIC", "Image File:", 0, 38, 256, 92, 18, IDC_T4_LBL_IMG, nullptr, 5);
+    add_ctrl("EDIT", "", WS_BORDER | ES_AUTOHSCROLL, 132, 253, 390, 22, IDC_EDIT_IMG_PATH, nullptr, 5);
+    add_ctrl("BUTTON", "Browse...",       BS_PUSHBUTTON, 532, 251, 100, 26, IDC_BTN_BROWSE_IMG, nullptr, 5);
+    add_ctrl("BUTTON", "Recovery Upload", BS_PUSHBUTTON, 640, 251, 152, 26, IDC_BTN_REC_UPLOAD, nullptr, 5);
+
+    add_ctrl("BUTTON", "DFU Mode (SecureROM USB DFU 1.1)", BS_GROUPBOX, 24, 312, 784, 116, IDC_T4_GRP_DFU, nullptr, 5);
+    add_ctrl("BUTTON", "DFU Status",     BS_PUSHBUTTON, 38,  342, 150, 28, IDC_BTN_DFU_STATUS, nullptr, 5);
+    add_ctrl("BUTTON", "DFU Send Image", BS_PUSHBUTTON, 198, 342, 160, 28, IDC_BTN_DFU_SEND,   nullptr, 5);
+    add_ctrl("BUTTON", "DFU Abort",      BS_PUSHBUTTON, 368, 342, 140, 28, IDC_BTN_DFU_ABORT,  nullptr, 5);
     add_ctrl("STATIC", "Tip: Choose an Image File above, select a DFU-mode device, and click DFU Send Image (2048B blocks with live progress).",
-             0, 38, 386, 756, 18, IDC_T4_LBL_DFUTIP, nullptr, 4);
+             0, 38, 386, 756, 18, IDC_T4_LBL_DFUTIP, nullptr, 5);
 
     /* ================= Shared Bottom Activity Log & Progress ================= */
     add_ctrl("BUTTON", "Live Activity Log && Transfer Progress", BS_GROUPBOX, 12, 456, 808, 184, 0);
@@ -867,7 +959,7 @@ void create_ui(HWND hwnd) {
     g_app.nid.uCallbackMessage = WM_APP_TRAY;
     g_app.nid.hIcon            = g_app.icon_small ? g_app.icon_small
                                                   : LoadIconA(nullptr, IDI_APPLICATION);
-    std::strncpy(g_app.nid.szTip, "CiderBus v1.2.0 - Apple Mobile Device Driver", sizeof(g_app.nid.szTip) - 1);
+    std::strncpy(g_app.nid.szTip, "CiderBus v1.3.0 - Apple Mobile Device Driver", sizeof(g_app.nid.szTip) - 1);
     g_app.tray_added = (Shell_NotifyIconA(NIM_ADD, &g_app.nid) != FALSE);
 
     CheckDlgButton(hwnd, IDC_CHK_HOTPLUG, BST_CHECKED);
@@ -876,7 +968,7 @@ void create_ui(HWND hwnd) {
     SendMessageA(hTab, TCM_SETCURSEL, static_cast<WPARAM>(g_app.initial_tab), 0);
     select_tab(g_app.initial_tab);
 
-    append_log("CiderBus v1.2.0 Control Center started (XP SP3 - Win 11 | Explorer Shell + AFC + Syslog + Multi-Proxy).");
+    append_log("CiderBus v1.3.0 Control Center started (XP SP3 - Win 11 | Shell v2 + TLS + Backup2 + Media + Dev).");
     switch_transport(g_app.use_mock);
 }
 
@@ -1499,6 +1591,201 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             });
             return 0;
         }
+        case IDC_CHK_DARK:
+            apply_dark_mode(hwnd, IsDlgButtonChecked(hwnd, IDC_CHK_DARK) == BST_CHECKED);
+            append_log(g_app.dark_mode ? "Dark Mode enabled (runtime DWM + Win32 palette)." : "Classic Light Mode restored.");
+            return 0;
+        case IDC_BTN_DRIVER_WIZ: {
+            auto diags = idevice::inspect_windows_drivers();
+            append_log("=== Windows Driver Coexistence Wizard ===");
+            for (const auto& d : diags) {
+                append_log("[" + d.status + "] " + d.vid_pid + " backend=" + d.backend +
+                           " svc=" + d.service_name + " -> " + d.recommendation);
+            }
+            return 0;
+        }
+        case IDC_BTN_WIFI_SCAN: {
+            bool mock = g_app.use_mock;
+            run_async_task("Wi-Fi mDNS Scan", [mock]() {
+                post_progress(35, "Scanning _apple-mobdev2._tcp...");
+                auto devs = idevice::discover_wifi_devices(900, mock);
+                post_progress(100, "Wi-Fi scan complete");
+                post_log("Wi-Fi Sync mDNS found " + std::to_string(devs.size()) + " device(s):");
+                for (const auto& d : devs) {
+                    post_log("  " + d.host_name + " (" + d.ip_address + ":" + std::to_string(d.port) + ") MAC=" + d.mac_hint);
+                }
+            });
+            return 0;
+        }
+        case IDC_BTN_IPA_INSTALL: {
+            const auto* dev = get_selected_device();
+            if (!dev || dev->mode != IDEVICE_MODE_NORMAL) { append_log("Select a Normal-mode device to install an IPA."); return 0; }
+            std::string ipa = browse_file_dialog(false, "iOS App Packages (*.ipa)\0*.ipa\0All Files (*.*)\0*.*\0");
+            if (ipa.empty()) return 0;
+            auto ctx = g_app.ctx;
+            uint32_t dev_id = dev->device_id;
+            run_async_task("IPA Install", [ctx, dev_id, ipa]() {
+                idevice_status_t st = IDEVICE_OK;
+                auto sess = ctx->open_mux(dev_id, &st);
+                auto ip = sess ? idevice::InstallProxyClient::connect(sess, 5000, &st) : nullptr;
+                if (!ip) { post_log(std::string("installation_proxy failed: ") + idevice_status_str(st)); return; }
+                st = ip->install_ipa(sess, ipa, [](int pct, const std::string& msg) { post_progress(pct, msg); });
+                post_progress(st == IDEVICE_OK ? 100 : 0, st == IDEVICE_OK ? "IPA installed" : "IPA install failed");
+                post_log("IPA Install (" + ipa + ") -> " + idevice_status_str(st));
+            });
+            return 0;
+        }
+        case IDC_BTN_BACKUP_NOW:
+        case IDC_BTN_BACKUP_RESTORE: {
+            const auto* dev = get_selected_device();
+            if (!dev || dev->mode != IDEVICE_MODE_NORMAL) { append_log("Select a Normal-mode device for Backup/Restore."); return 0; }
+            bool is_backup = (LOWORD(wp) == IDC_BTN_BACKUP_NOW);
+            char tmp[MAX_PATH] = {};
+            GetTempPathA(MAX_PATH, tmp);
+            std::string bkp_root = std::string(tmp) + "CiderBusBackups";
+            auto ctx = g_app.ctx;
+            uint32_t dev_id = dev->device_id;
+            run_async_task(is_backup ? "MobileBackup2 Backup" : "MobileBackup2 Restore", [ctx, dev_id, bkp_root, is_backup]() {
+                idevice_status_t st = IDEVICE_OK;
+                auto sess = ctx->open_mux(dev_id, &st);
+                if (!sess) { post_log(std::string("open_mux failed: ") + idevice_status_str(st)); return; }
+                std::string udid = "00008110-001A2B3C4D5E6F7A";
+                if (auto ld = idevice::LockdownClient::connect(sess)) {
+                    idevice::LockdownDeviceInfo di{};
+                    if (ld->get_device_info(di) == IDEVICE_OK && !di.udid.empty()) udid = di.udid;
+                }
+                auto mb = idevice::MobileBackup2Client::connect(sess, 5000, &st);
+                if (!mb) { post_log(std::string("mobilebackup2 failed: ") + idevice_status_str(st)); return; }
+                idevice::BackupSummary sum{};
+                auto cb = [](size_t done, size_t total, const std::string& status) {
+                    int pct = total ? static_cast<int>((done * 100) / total) : 100;
+                    post_progress(pct, status);
+                };
+                st = is_backup ? mb->backup_to_directory(udid, bkp_root, false, sum, cb)
+                               : mb->restore_from_directory(udid, bkp_root, sum, cb);
+                post_progress(st == IDEVICE_OK ? 100 : 0, st == IDEVICE_OK ? "Done" : "Failed");
+                post_log(std::string(is_backup ? "Backup" : "Restore") + " (" + bkp_root + "\\" + udid + "): " +
+                         std::to_string(sum.file_count) + " file(s), " + std::to_string(sum.total_bytes) +
+                         " B -> " + idevice_status_str(st));
+            });
+            return 0;
+        }
+        case IDC_BTN_SCREENSHOT: {
+            const auto* dev = get_selected_device();
+            if (!dev || dev->mode != IDEVICE_MODE_NORMAL) { append_log("Select a Normal-mode device for Screenshot."); return 0; }
+            std::string dst = browse_file_dialog(true, "PNG Image (*.png)\0*.png\0", "idevice_screenshot.png");
+            if (dst.empty()) return 0;
+            auto ctx = g_app.ctx;
+            uint32_t dev_id = dev->device_id;
+            run_async_task("Screenshot Capture", [ctx, dev_id, dst]() {
+                idevice_status_t st = IDEVICE_OK;
+                auto sess = ctx->open_mux(dev_id, &st);
+                auto ss = sess ? idevice::ScreenshotClient::connect(sess, 5000, &st) : nullptr;
+                if (!ss) { post_log(std::string("screenshotr failed: ") + idevice_status_str(st)); return; }
+                st = ss->capture_to_file(dst);
+                post_progress(st == IDEVICE_OK ? 100 : 0, st == IDEVICE_OK ? "Screenshot saved" : "Failed");
+                post_log("Screenshot -> " + dst + " (" + idevice_status_str(st) + ")");
+            });
+            return 0;
+        }
+        case IDC_BTN_CRASH_ZIP: {
+            const auto* dev = get_selected_device();
+            if (!dev || dev->mode != IDEVICE_MODE_NORMAL) { append_log("Select a Normal-mode device for Crash Logs."); return 0; }
+            std::string dst = browse_file_dialog(true, "ZIP Archive (*.zip)\0*.zip\0", "idevice_crashes.zip");
+            if (dst.empty()) return 0;
+            auto ctx = g_app.ctx;
+            uint32_t dev_id = dev->device_id;
+            run_async_task("Crash Reports ZIP", [ctx, dev_id, dst]() {
+                idevice_status_t st = IDEVICE_OK;
+                auto sess = ctx->open_mux(dev_id, &st);
+                auto cr = sess ? idevice::CrashReportClient::connect(sess, 5000, &st) : nullptr;
+                if (!cr) { post_log(std::string("crashreportcopymobile failed: ") + idevice_status_str(st)); return; }
+                size_t cnt = 0;
+                st = cr->export_zip(dst, "", &cnt);
+                post_progress(st == IDEVICE_OK ? 100 : 0, "Crash logs exported");
+                post_log("Exported " + std::to_string(cnt) + " crash report(s) -> " + dst + " (" + idevice_status_str(st) + ")");
+            });
+            return 0;
+        }
+        case IDC_BTN_DDI_MOUNT: {
+            const auto* dev = get_selected_device();
+            if (!dev || dev->mode != IDEVICE_MODE_NORMAL) { append_log("Select a Normal-mode device to mount DeveloperDiskImage."); return 0; }
+            std::string dmg = browse_file_dialog(false, "Disk Images (*.dmg)\0*.dmg\0All Files (*.*)\0*.*\0");
+            if (dmg.empty()) return 0;
+            auto ctx = g_app.ctx;
+            uint32_t dev_id = dev->device_id;
+            run_async_task("Mount Dev Disk Image", [ctx, dev_id, dmg]() {
+                idevice_status_t st = IDEVICE_OK;
+                auto sess = ctx->open_mux(dev_id, &st);
+                auto im = sess ? idevice::ImageMounterClient::connect(sess, 5000, &st) : nullptr;
+                if (!im) { post_log(std::string("mobile_image_mounter failed: ") + idevice_status_str(st)); return; }
+                st = im->mount_image(dmg, "");
+                post_progress(st == IDEVICE_OK ? 100 : 0, st == IDEVICE_OK ? "Image mounted" : "Mount failed");
+                post_log("Mount DeveloperDiskImage (" + dmg + ") -> " + idevice_status_str(st));
+            });
+            return 0;
+        }
+        case IDC_BTN_PROCS: {
+            const auto* dev = get_selected_device();
+            if (!dev || dev->mode != IDEVICE_MODE_NORMAL) { append_log("Select a Normal-mode device to list processes."); return 0; }
+            auto ctx = g_app.ctx;
+            uint32_t dev_id = dev->device_id;
+            run_async_task("List Processes", [ctx, dev_id]() {
+                idevice_status_t st = IDEVICE_OK;
+                auto sess = ctx->open_mux(dev_id, &st);
+                auto pi = sess ? idevice::ProcessInspectorClient::connect(sess, 5000, &st) : nullptr;
+                if (!pi) { post_log(std::string("ProcessInspector failed: ") + idevice_status_str(st)); return; }
+                std::vector<idevice::DeviceProcessInfo> procs;
+                st = pi->list_processes(procs);
+                post_progress(100, "Processes listed");
+                post_log("Running Processes (" + std::to_string(procs.size()) + "):");
+                for (const auto& p : procs) {
+                    post_log("  PID " + std::to_string(p.pid) + "  " + p.name + (p.bundle_id.empty() ? "" : (" [" + p.bundle_id + "]")));
+                }
+            });
+            return 0;
+        }
+        case IDC_BTN_PROFILES: {
+            const auto* dev = get_selected_device();
+            if (!dev || dev->mode != IDEVICE_MODE_NORMAL) { append_log("Select a Normal-mode device to list profiles."); return 0; }
+            auto ctx = g_app.ctx;
+            uint32_t dev_id = dev->device_id;
+            run_async_task("List Profiles", [ctx, dev_id]() {
+                idevice_status_t st = IDEVICE_OK;
+                auto sess = ctx->open_mux(dev_id, &st);
+                auto pm = sess ? idevice::ProfileManagerClient::connect(sess, 5000, &st) : nullptr;
+                if (!pm) { post_log(std::string("misagent failed: ") + idevice_status_str(st)); return; }
+                std::vector<idevice::DeviceProfileInfo> profs;
+                st = pm->list_profiles(profs);
+                post_progress(100, "Profiles listed");
+                post_log("Installed Profiles (" + std::to_string(profs.size()) + "):");
+                for (const auto& p : profs) {
+                    post_log("  [" + p.type + "] " + p.name + " (" + p.uuid + ", exp " + p.expiration + ")");
+                }
+            });
+            return 0;
+        }
+        case IDC_BTN_GPS_SET:
+        case IDC_BTN_GPS_CLEAR: {
+            const auto* dev = get_selected_device();
+            if (!dev || dev->mode != IDEVICE_MODE_NORMAL) { append_log("Select a Normal-mode device for GPS Simulator."); return 0; }
+            bool do_set = (LOWORD(wp) == IDC_BTN_GPS_SET);
+            double lat = std::atof(get_ctrl_text(IDC_EDIT_GPS_LAT).c_str());
+            double lon = std::atof(get_ctrl_text(IDC_EDIT_GPS_LON).c_str());
+            auto ctx = g_app.ctx;
+            uint32_t dev_id = dev->device_id;
+            run_async_task("GPS Simulator", [ctx, dev_id, do_set, lat, lon]() {
+                idevice_status_t st = IDEVICE_OK;
+                auto sess = ctx->open_mux(dev_id, &st);
+                auto loc = sess ? idevice::LocationSimulatorClient::connect(sess, 5000, &st) : nullptr;
+                if (!loc) { post_log(std::string("simulatelocation failed: ") + idevice_status_str(st)); return; }
+                st = do_set ? loc->set_location(lat, lon) : loc->clear_location();
+                post_progress(100, do_set ? "GPS simulated" : "GPS cleared");
+                post_log(do_set ? ("Simulated GPS (" + std::to_string(lat) + ", " + std::to_string(lon) + ") -> " + idevice_status_str(st))
+                                : (std::string("Cleared simulated GPS -> ") + idevice_status_str(st)));
+            });
+            return 0;
+        }
         case IDC_BTN_CLEAR_LOG:
             SetDlgItemTextA(hwnd, IDC_EDIT_LOG, "");
             return 0;
@@ -1508,6 +1795,35 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         break;
     }
 
+    case WM_ERASEBKGND:
+        if (g_app.dark_mode && g_app.dark_bg_brush) {
+            RECT rc{};
+            GetClientRect(hwnd, &rc);
+            FillRect(reinterpret_cast<HDC>(wp), &rc, g_app.dark_bg_brush);
+            return 1;
+        }
+        break;
+
+    case WM_CTLCOLORSTATIC:
+    case WM_CTLCOLORBTN:
+        if (g_app.dark_mode && g_app.dark_bg_brush) {
+            HDC hdc = reinterpret_cast<HDC>(wp);
+            SetTextColor(hdc, RGB(234, 236, 239));
+            SetBkColor(hdc, RGB(30, 34, 42));
+            return reinterpret_cast<LRESULT>(g_app.dark_bg_brush);
+        }
+        break;
+
+    case WM_CTLCOLOREDIT:
+    case WM_CTLCOLORLISTBOX:
+        if (g_app.dark_mode && g_app.dark_edit_brush) {
+            HDC hdc = reinterpret_cast<HDC>(wp);
+            SetTextColor(hdc, RGB(234, 236, 239));
+            SetBkColor(hdc, RGB(43, 48, 59));
+            return reinterpret_cast<LRESULT>(g_app.dark_edit_brush);
+        }
+        break;
+
     case WM_DESTROY:
         g_app.shutting_down.store(true);
         stop_syslog_stream();
@@ -1516,6 +1832,8 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         stop_all_proxies();
         if (g_app.daemon) g_app.daemon->stop();
         if (g_app.tray_added) Shell_NotifyIconA(NIM_DELETE, &g_app.nid);
+        if (g_app.dark_bg_brush) DeleteObject(g_app.dark_bg_brush);
+        if (g_app.dark_edit_brush) DeleteObject(g_app.dark_edit_brush);
         if (g_app.ui_font) DeleteObject(g_app.ui_font);
         if (g_app.mono_font) DeleteObject(g_app.mono_font);
         if (g_app.icon_big) DestroyIcon(g_app.icon_big);
@@ -1530,11 +1848,12 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
 } // namespace
 
 int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR lpCmdLine, int nCmdShow) {
+    init_dpi_awareness();
     if (lpCmdLine) {
         if (std::strstr(lpCmdLine, "--mock") != nullptr) g_app.use_mock = true;
         if (const char* t = std::strstr(lpCmdLine, "--tab ")) {
             int idx = std::atoi(t + 6);
-            if (idx >= 0 && idx < 5) g_app.initial_tab = idx;
+            if (idx >= 0 && idx < kNumTabs) g_app.initial_tab = idx;
         }
     }
 
@@ -1559,7 +1878,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR lpCmdLine, int nCmdShow) {
 
     HWND hwnd = CreateWindowExA(
         0, "CiderBusMainWnd",
-        "CiderBus v1.2.0 - Apple Mobile Device Driver & USBMux Control Center",
+        "CiderBus v1.3.0 - Apple Mobile Device Driver & USBMux Control Center",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
         CW_USEDEFAULT, CW_USEDEFAULT, 842, 686,
         nullptr, nullptr, hInst, nullptr);

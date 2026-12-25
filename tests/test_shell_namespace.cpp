@@ -144,10 +144,15 @@ int main() {
         assert(afc_root_count >= 4);
         assert(downloads_pidl != nullptr);
 
-        /* 4. BindToObject into /Downloads -> verify CiderBus_Welcome.txt */
+        /* 4. BindToObject into /Downloads -> verify CiderBus_Welcome.txt + IDataObject + IDropTarget */
         IShellFolder2* dl_folder = nullptr;
         assert(SUCCEEDED(dev_folder->BindToObject(downloads_pidl, nullptr, IID_IShellFolder2, reinterpret_cast<void**>(&dl_folder))));
         CoTaskMemFree(downloads_pidl);
+
+        IDropTarget* drop_target = nullptr;
+        assert(SUCCEEDED(dl_folder->CreateViewObject(nullptr, IID_IDropTarget, reinterpret_cast<void**>(&drop_target))));
+        assert(drop_target != nullptr);
+        drop_target->Release();
 
         IEnumIDList* dl_enum = nullptr;
         assert(SUCCEEDED(dl_folder->EnumObjects(nullptr, SHCONTF_FOLDERS | SHCONTF_NONFOLDERS, &dl_enum)));
@@ -162,12 +167,93 @@ int main() {
                 assert(SUCCEEDED(dl_folder->GetDetailsOf(item, 2, &sd)));
                 std::string sz = strret_to_utf8(sd.str);
                 assert(sz.find("B") != std::string::npos);
+
+                /* Verify IDataObject (drag-out CF_HDROP) */
+                LPCITEMIDLIST arr[1] = {item};
+                IDataObject* dobj = nullptr;
+                assert(SUCCEEDED(dl_folder->GetUIObjectOf(nullptr, 1, arr, IID_IDataObject, nullptr, reinterpret_cast<void**>(&dobj))));
+                FORMATETC fmt{CF_HDROP, nullptr, DVASPECT_CONTENT, -1, TYMED_HGLOBAL};
+                assert(dobj->QueryGetData(&fmt) == S_OK);
+                STGMEDIUM med{};
+                assert(SUCCEEDED(dobj->GetData(&fmt, &med)));
+                ReleaseStgMedium(&med);
+                dobj->Release();
             }
             CoTaskMemFree(item);
         }
         dl_enum->Release();
         assert(found_welcome);
 
+        /* 5. Verify v2 Virtual Folders (App Documents, Crash Logs, Device Info.txt) + IExtractImage thumbnail */
+        LPITEMIDLIST dcim_pidl = nullptr, crashes_pidl = nullptr, apps_pidl = nullptr, info_pidl = nullptr;
+        IEnumIDList* v_enum = nullptr;
+        assert(SUCCEEDED(dev_folder->EnumObjects(nullptr, SHCONTF_FOLDERS | SHCONTF_NONFOLDERS, &v_enum)));
+        while (v_enum->Next(1, &item, &fetched) == S_OK && fetched == 1) {
+            STRRET sr{};
+            assert(SUCCEEDED(dev_folder->GetDisplayNameOf(item, SHGDN_NORMAL, &sr)));
+            std::string name = strret_to_utf8(sr);
+            if (name == "Photos (DCIM)") dcim_pidl = item;
+            else if (name == "Crash Logs") crashes_pidl = item;
+            else if (name == "App Documents (HouseArrest)") apps_pidl = item;
+            else if (name == "Device Info.txt") info_pidl = item;
+            else CoTaskMemFree(item);
+        }
+        v_enum->Release();
+        assert(dcim_pidl && crashes_pidl && apps_pidl && info_pidl);
+        CoTaskMemFree(info_pidl);
+
+        /* Check Crash Logs virtual folder */
+        IShellFolder2* cr_folder = nullptr;
+        assert(SUCCEEDED(dev_folder->BindToObject(crashes_pidl, nullptr, IID_IShellFolder2, reinterpret_cast<void**>(&cr_folder))));
+        CoTaskMemFree(crashes_pidl);
+        IEnumIDList* cr_enum = nullptr;
+        assert(SUCCEEDED(cr_folder->EnumObjects(nullptr, SHCONTF_NONFOLDERS, &cr_enum)));
+        int crash_cnt = 0;
+        while (cr_enum->Next(1, &item, &fetched) == S_OK && fetched == 1) { ++crash_cnt; CoTaskMemFree(item); }
+        cr_enum->Release();
+        cr_folder->Release();
+        assert(crash_cnt == 2);
+
+        /* Check App Documents (HouseArrest) virtual folder */
+        IShellFolder2* app_folder = nullptr;
+        assert(SUCCEEDED(dev_folder->BindToObject(apps_pidl, nullptr, IID_IShellFolder2, reinterpret_cast<void**>(&app_folder))));
+        CoTaskMemFree(apps_pidl);
+        IEnumIDList* app_enum = nullptr;
+        assert(SUCCEEDED(app_folder->EnumObjects(nullptr, SHCONTF_FOLDERS, &app_enum)));
+        int app_cnt = 0;
+        while (app_enum->Next(1, &item, &fetched) == S_OK && fetched == 1) { ++app_cnt; CoTaskMemFree(item); }
+        app_enum->Release();
+        app_folder->Release();
+        assert(app_cnt >= 2);
+
+        /* Check IExtractImage thumbnail extraction on /DCIM/100APPLE/IMG_0002.PNG */
+        IShellFolder2* dcim_folder = nullptr;
+        assert(SUCCEEDED(dev_folder->BindToObject(dcim_pidl, nullptr, IID_IShellFolder2, reinterpret_cast<void**>(&dcim_folder))));
+        CoTaskMemFree(dcim_pidl);
+        LPITEMIDLIST apple_pidl = nullptr;
+        assert(SUCCEEDED(dcim_folder->ParseDisplayName(nullptr, nullptr, const_cast<LPOLESTR>(L"100APPLE"), nullptr, &apple_pidl, nullptr)));
+        IShellFolder2* a100_folder = nullptr;
+        assert(SUCCEEDED(dcim_folder->BindToObject(apple_pidl, nullptr, IID_IShellFolder2, reinterpret_cast<void**>(&a100_folder))));
+        CoTaskMemFree(apple_pidl);
+
+        LPITEMIDLIST png_pidl = nullptr;
+        assert(SUCCEEDED(a100_folder->ParseDisplayName(nullptr, nullptr, const_cast<LPOLESTR>(L"IMG_0002.PNG"), nullptr, &png_pidl, nullptr)));
+        LPCITEMIDLIST png_arr[1] = {png_pidl};
+        IExtractImage* thumb = nullptr;
+        assert(SUCCEEDED(a100_folder->GetUIObjectOf(nullptr, 1, png_arr, IID_IExtractImage, nullptr, reinterpret_cast<void**>(&thumb))));
+        WCHAR loc[MAX_PATH] = {};
+        DWORD prio = 0, tflags = 0;
+        SIZE req_sz{96, 96};
+        assert(SUCCEEDED(thumb->GetLocation(loc, MAX_PATH, &prio, &req_sz, 32, &tflags)));
+        HBITMAP hbmp = nullptr;
+        assert(SUCCEEDED(thumb->Extract(&hbmp)));
+        assert(hbmp != nullptr);
+        DeleteObject(hbmp);
+        thumb->Release();
+        CoTaskMemFree(png_pidl);
+
+        a100_folder->Release();
+        dcim_folder->Release();
         dl_folder->Release();
         dev_folder->Release();
         root->Release();

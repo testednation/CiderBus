@@ -8,6 +8,7 @@
 
 #include <algorithm>
 #include <cstring>
+#include <fstream>
 
 namespace idevice {
 
@@ -378,6 +379,20 @@ idevice_status_t AfcClient::write_file(
     AfcReply close_rep;
     (void)transact(AFC_OP_FILE_CLOSE, close_hdr, {}, close_rep, timeout_ms);
     return st;
+}
+
+idevice_status_t AfcClient::push_file(
+    const std::string& local_path,
+    std::string_view remote_path,
+    AfcProgressCallback progress,
+    uint32_t timeout_ms)
+{
+    std::ifstream ifs(local_path, std::ios::binary);
+    if (!ifs) return IDEVICE_ERR_NOT_FOUND;
+    std::vector<uint8_t> data(
+        (std::istreambuf_iterator<char>(ifs)),
+        std::istreambuf_iterator<char>());
+    return write_file(remote_path, data, std::move(progress), timeout_ms);
 }
 
 } // namespace idevice

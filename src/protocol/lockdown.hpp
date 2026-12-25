@@ -17,6 +17,7 @@
 #include <vector>
 
 #include "plist.hpp"
+#include "tls_session.hpp"
 #include "usbmux_usb.hpp"
 
 namespace idevice {
@@ -39,8 +40,10 @@ struct PairRecord {
     std::string host_id      = "CIDERBUS-HOST-ID-0001";
     std::string system_buid  = "CIDERBUS-HOST-BUID-0001";
     std::vector<uint8_t> host_certificate;
+    std::vector<uint8_t> host_private_key;
     std::vector<uint8_t> device_certificate;
     std::vector<uint8_t> root_certificate;
+    std::vector<uint8_t> root_private_key;
     std::vector<uint8_t> escrow_bag;
 
     PlistValue to_plist() const;
@@ -91,7 +94,7 @@ public:
     idevice_status_t get_battery_info(BatteryInfo& out_battery, uint32_t timeout_ms = 5000);
     idevice_status_t enter_recovery(uint32_t timeout_ms = 5000);
 
-    /* Pairing, Session & Service lifecycle */
+    /* Pairing, Session, TLS Upgrade & Service lifecycle */
     idevice_status_t pair(PairRecord& in_out_record, uint32_t timeout_ms = 5000);
     idevice_status_t validate_pair(const PairRecord& record, uint32_t timeout_ms = 5000);
     idevice_status_t unpair(const PairRecord& record, uint32_t timeout_ms = 5000);
@@ -100,6 +103,13 @@ public:
         std::string& out_session_id,
         bool& out_enable_ssl,
         uint32_t timeout_ms = 5000);
+    idevice_status_t upgrade_session_tls(
+        const PairRecord& record,
+        uint32_t timeout_ms = 8000,
+        bool allow_mock_fallback = false);
+    bool is_tls_active() const noexcept;
+    std::string tls_backend() const;
+
     idevice_status_t stop_session(const std::string& session_id, uint32_t timeout_ms = 5000);
     idevice_status_t start_service(
         std::string_view service_name,
@@ -117,6 +127,7 @@ private:
         uint32_t timeout_ms);
 
     std::shared_ptr<MuxConnection> conn_;
+    std::unique_ptr<TlsChannel>    tls_;
 };
 
 } // namespace idevice

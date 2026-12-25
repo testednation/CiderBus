@@ -5,7 +5,7 @@
 ;
 
 #define MyAppName      "CiderBus (XP+)"
-#define MyAppVersion   "1.2.0"
+#define MyAppVersion   "1.3.0"
 #define MyAppPublisher "CiderBus Project"
 #define MyAppExeName   "idevice-usbmuxd.exe"
 #define MyGuiExeName   "CiderBusGUI.exe"

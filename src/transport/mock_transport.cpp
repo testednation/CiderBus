@@ -15,6 +15,7 @@
 
 #include "../protocol/dfu.hpp"
 #include "../protocol/plist.hpp"
+#include "../protocol/screenshotr.hpp"
 #include "../protocol/usbmux_usb.hpp"
 
 namespace idevice {
@@ -573,10 +574,18 @@ MockTcpServiceHandler MockUsbTransport::make_lockdownd_handler(
             const auto* svc_val = parsed->find("Service");
             std::string svc = (svc_val && svc_val->as_string()) ? *svc_val->as_string() : std::string{};
             uint16_t port = 0;
-            if (svc == "com.apple.afc")                          port = 62079;
-            else if (svc == "com.apple.syslog_relay")            port = 62080;
-            else if (svc == "com.apple.mobile.diagnostics_relay") port = 62081;
-            else if (svc == "com.apple.mobile.installation_proxy") port = 62082;
+            if (svc == "com.apple.afc")                               port = 62079;
+            else if (svc == "com.apple.syslog_relay")                 port = 62080;
+            else if (svc == "com.apple.mobile.diagnostics_relay")     port = 62081;
+            else if (svc == "com.apple.mobile.installation_proxy")    port = 62082;
+            else if (svc == "com.apple.mobilebackup2")                port = 62083;
+            else if (svc == "com.apple.mobile.house_arrest")          port = 62084;
+            else if (svc == "com.apple.mobile.screenshotr")           port = 62085;
+            else if (svc == "com.apple.crashreportcopymobile")        port = 62086;
+            else if (svc == "com.apple.mobile.mobile_image_mounter")  port = 62087;
+            else if (svc == "com.apple.instruments.remoteserver")     port = 62088;
+            else if (svc == "com.apple.misagent")                     port = 62089;
+            else if (svc == "com.apple.dt.simulatelocation")          port = 62090;
 
             PlistDict resp;
             resp["Request"] = "StartService";
@@ -655,11 +664,10 @@ MockTcpServiceHandler MockUsbTransport::make_afc_handler() {
 
             const std::string img1 = "\xFF\xD8\xFF\xE0" "JFIF_CIDERBUS_MOCK_PHOTO_0001_DATA";
             fs["/DCIM/100APPLE/IMG_0001.JPG"] = {false, std::vector<uint8_t>(img1.begin(), img1.end())};
-            const std::string img2 = "\x89PNG\r\n\x1A\n" "CIDERBUS_MOCK_SCREENSHOT_0002";
-            fs["/DCIM/100APPLE/IMG_0002.PNG"] = {false, std::vector<uint8_t>(img2.begin(), img2.end())};
-            const std::string welcome = "Welcome to CiderBus v1.2.0 AFC Virtual Storage!\r\nSupports Windows XP SP3 through Windows 11.\r\n";
+            fs["/DCIM/100APPLE/IMG_0002.PNG"] = {false, ScreenshotClient::make_demo_png(96, 96)};
+            const std::string welcome = "Welcome to CiderBus v1.3.0 AFC Virtual Storage!\r\nSupports Windows XP SP3 through Windows 11.\r\n";
             fs["/Downloads/CiderBus_Welcome.txt"] = {false, std::vector<uint8_t>(welcome.begin(), welcome.end())};
-            const std::string guide = "CiderBus Explorer Shell Namespace & AFC Guide\r\n";
+            const std::string guide = "CiderBus v1.3.0 Explorer Shell Namespace & AFC Guide\r\n";
             fs["/Books/CiderBus_Guide.txt"] = {false, std::vector<uint8_t>(guide.begin(), guide.end())};
         }
 
@@ -972,55 +980,561 @@ MockTcpServiceHandler MockUsbTransport::make_install_proxy_handler() {
         return out;
     };
 
-    return [wrap_plist](std::span<const uint8_t> req) -> std::vector<uint8_t> {
+    struct MockAppEntry {
+        std::string id, name, ver, type, path;
+        bool sharing = false;
+    };
+    struct State {
+        std::mutex mu;
+        std::vector<MockAppEntry> apps = {
+            {"com.apple.mobilesafari", "Safari",        "18.2",  "System", "/Applications/MobileSafari.app", false},
+            {"com.apple.camera",       "Camera",        "18.2",  "System", "/Applications/Camera.app", false},
+            {"com.apple.Preferences",  "Settings",      "18.2",  "System", "/Applications/Preferences.app", false},
+            {"com.ciderbus.companion", "CiderBus Demo", "1.3.0", "User",   "/var/containers/Bundle/Application/CIDERBUS/CiderBus.app", true},
+            {"com.example.notes",      "Quick Notes",   "3.4.1", "User",   "/var/containers/Bundle/Application/NOTES/QuickNotes.app", true},
+        };
+    };
+    auto st = std::make_shared<State>();
+
+    return [wrap_plist, st](std::span<const uint8_t> req) -> std::vector<uint8_t> {
         if (req.size() <= 4) return {};
         auto parsed = plist_parse(req.subspan(4));
         if (!parsed || !parsed->is_dict()) return {};
         const auto* cmd = parsed->find("Command");
-        if (!cmd || !cmd->as_string() || *cmd->as_string() != "Browse") return {};
+        if (!cmd || !cmd->as_string()) return {};
+        const std::string& c = *cmd->as_string();
 
-        std::string app_type = "Any";
-        if (auto* opts = parsed->find("ClientOptions"); opts && opts->is_dict()) {
-            if (auto* t = opts->find("ApplicationType"); t && t->as_string()) {
-                app_type = *t->as_string();
+        std::lock_guard<std::mutex> lk(st->mu);
+
+        if (c == "Browse") {
+            std::string app_type = "Any";
+            if (auto* opts = parsed->find("ClientOptions"); opts && opts->is_dict()) {
+                if (auto* t = opts->find("ApplicationType"); t && t->as_string()) app_type = *t->as_string();
+            }
+            PlistArray list;
+            for (const auto& a : st->apps) {
+                if (app_type != "Any" && app_type != a.type) continue;
+                PlistDict item;
+                item["CFBundleIdentifier"]         = a.id;
+                item["CFBundleDisplayName"]        = a.name;
+                item["CFBundleShortVersionString"] = a.ver;
+                item["CFBundleVersion"]            = a.ver;
+                item["ApplicationType"]            = a.type;
+                item["Path"]                       = a.path;
+                item["UIFileSharingEnabled"]       = a.sharing;
+                list.emplace_back(std::move(item));
+            }
+            PlistDict batch;
+            batch["Status"]        = "BrowsingApplications";
+            batch["CurrentIndex"]  = static_cast<int64_t>(0);
+            batch["CurrentAmount"] = static_cast<int64_t>(list.size());
+            batch["CurrentList"]   = PlistValue(std::move(list));
+            PlistDict done;
+            done["Status"] = "Complete";
+            auto p1 = wrap_plist(PlistValue(std::move(batch)));
+            auto p2 = wrap_plist(PlistValue(std::move(done)));
+            p1.insert(p1.end(), p2.begin(), p2.end());
+            return p1;
+        }
+
+        if (c == "Install") {
+            std::string pkg = "app.ipa";
+            if (auto* p = parsed->find("PackagePath"); p && p->as_string()) pkg = *p->as_string();
+            auto slash = pkg.find_last_of('/');
+            std::string base = (slash != std::string::npos) ? pkg.substr(slash + 1) : pkg;
+            auto dot = base.rfind('.');
+            if (dot != std::string::npos) base = base.substr(0, dot);
+            if (base.empty()) base = "sideloaded";
+            std::string bid = "com.sideload." + base;
+            st->apps.push_back({bid, base, "1.0.0", "User", "/var/containers/Bundle/Application/" + base + ".app", true});
+            PlistDict prog; prog["Status"] = "InstallingApplication"; prog["PercentComplete"] = static_cast<int64_t>(65);
+            PlistDict done; done["Status"] = "Complete";
+            auto p1 = wrap_plist(PlistValue(std::move(prog)));
+            auto p2 = wrap_plist(PlistValue(std::move(done)));
+            p1.insert(p1.end(), p2.begin(), p2.end());
+            return p1;
+        }
+
+        if (c == "Uninstall") {
+            std::string bid;
+            if (auto* p = parsed->find("ApplicationIdentifier"); p && p->as_string()) bid = *p->as_string();
+            st->apps.erase(std::remove_if(st->apps.begin(), st->apps.end(),
+                [&](const MockAppEntry& e) { return e.id == bid; }), st->apps.end());
+            PlistDict done; done["Status"] = "Complete";
+            return wrap_plist(PlistValue(std::move(done)));
+        }
+
+        if (c == "Archive") {
+            PlistDict done; done["Status"] = "Complete";
+            return wrap_plist(PlistValue(std::move(done)));
+        }
+        return {};
+    };
+}
+
+MockTcpServiceHandler MockUsbTransport::make_mobilebackup2_handler(
+    std::string device_name, std::string product_type, std::string product_version)
+{
+    auto wrap_plist = [](const PlistValue& v) {
+        std::string xml = plist_to_xml(v);
+        std::vector<uint8_t> out(4 + xml.size());
+        uint32_t n = static_cast<uint32_t>(xml.size());
+        out[0] = static_cast<uint8_t>((n >> 24) & 0xFFu);
+        out[1] = static_cast<uint8_t>((n >> 16) & 0xFFu);
+        out[2] = static_cast<uint8_t>((n >> 8) & 0xFFu);
+        out[3] = static_cast<uint8_t>(n & 0xFFu);
+        std::memcpy(out.data() + 4, xml.data(), xml.size());
+        return out;
+    };
+
+    return [wrap_plist, device_name = std::move(device_name),
+            product_type = std::move(product_type),
+            product_version = std::move(product_version)](std::span<const uint8_t> req) -> std::vector<uint8_t> {
+        if (req.size() <= 4) return {};
+        auto parsed = plist_parse(req.subspan(4));
+        if (!parsed || !parsed->is_array() || parsed->as_array()->empty()) return {};
+        const auto& arr = *parsed->as_array();
+        const auto* tag = arr[0].as_string();
+        if (!tag) return {};
+
+        if (*tag == "DLMessageVersionExchange") {
+            PlistArray resp;
+            resp.emplace_back("DLMessageVersionExchange");
+            resp.emplace_back("DLVersionsOk");
+            resp.emplace_back(static_cast<int64_t>(2));
+            resp.emplace_back(static_cast<int64_t>(1));
+            return wrap_plist(PlistValue(std::move(resp)));
+        }
+
+        if (*tag == "DLMessageProcessMessage" && arr.size() >= 2 && arr[1].is_dict()) {
+            const auto* m = arr[1].find("MessageName");
+            std::string mname = (m && m->as_string()) ? *m->as_string() : "";
+            if (mname == "Backup") {
+                PlistArray files;
+                auto add_file = [&](const char* dom, const char* rp, const std::string& content) {
+                    PlistDict f;
+                    f["Domain"]       = dom;
+                    f["RelativePath"] = rp;
+                    f["Data"]         = std::vector<uint8_t>(content.begin(), content.end());
+                    files.emplace_back(std::move(f));
+                };
+                add_file("HomeDomain", "Library/Preferences/com.apple.springboard.plist", "SpringBoard Backup Snapshot Data");
+                add_file("CameraRollDomain", "Media/DCIM/100APPLE/IMG_0001.JPG", "MOCK_BACKUP_PHOTO_BYTES");
+                add_file("AppDomain-com.ciderbus.companion", "Documents/Notes.txt", "CiderBus v1.3.0 Backup Test Notes\r\n");
+
+                PlistDict resp;
+                resp["Status"]         = "BackupComplete";
+                resp["DeviceName"]     = device_name;
+                resp["ProductType"]    = product_type;
+                resp["ProductVersion"] = product_version;
+                resp["Timestamp"]      = "2026-12-24T20:00:00Z";
+                resp["IsEncrypted"]    = false;
+                resp["Files"]          = PlistValue(std::move(files));
+                return wrap_plist(PlistValue(std::move(resp)));
+            }
+            if (mname == "Restore") {
+                PlistDict resp;
+                resp["Status"] = "RestoreComplete";
+                return wrap_plist(PlistValue(std::move(resp)));
             }
         }
+        return {};
+    };
+}
 
-        struct MockApp { const char* id; const char* name; const char* ver; const char* type; const char* path; };
-        static const MockApp kApps[] = {
-            {"com.apple.mobilesafari", "Safari",         "18.2",  "System", "/Applications/MobileSafari.app"},
-            {"com.apple.camera",       "Camera",         "18.2",  "System", "/Applications/Camera.app"},
-            {"com.apple.Preferences",  "Settings",       "18.2",  "System", "/Applications/Preferences.app"},
-            {"com.ciderbus.companion", "CiderBus Demo",  "1.2.0", "User",   "/var/containers/Bundle/Application/CIDERBUS/CiderBus.app"},
-            {"com.example.notes",      "Quick Notes",    "3.4.1", "User",   "/var/containers/Bundle/Application/NOTES/QuickNotes.app"},
-        };
+MockTcpServiceHandler MockUsbTransport::make_house_arrest_handler() {
+    auto wrap_plist = [](const PlistValue& v) {
+        std::string xml = plist_to_xml(v);
+        std::vector<uint8_t> out(4 + xml.size());
+        uint32_t n = static_cast<uint32_t>(xml.size());
+        out[0] = static_cast<uint8_t>((n >> 24) & 0xFFu);
+        out[1] = static_cast<uint8_t>((n >> 16) & 0xFFu);
+        out[2] = static_cast<uint8_t>((n >> 8) & 0xFFu);
+        out[3] = static_cast<uint8_t>(n & 0xFFu);
+        std::memcpy(out.data() + 4, xml.data(), xml.size());
+        return out;
+    };
 
-        PlistArray list;
-        for (const auto& a : kApps) {
-            if (app_type != "Any" && app_type != a.type) continue;
-            PlistDict item;
-            item["CFBundleIdentifier"]         = a.id;
-            item["CFBundleDisplayName"]        = a.name;
-            item["CFBundleShortVersionString"] = a.ver;
-            item["CFBundleVersion"]            = a.ver;
-            item["ApplicationType"]            = a.type;
-            item["Path"]                       = a.path;
-            list.emplace_back(std::move(item));
+    /* Per-connection state: starts with HouseArrest plist handshake, then switches to AFC */
+    auto inner_afc = make_afc_handler();
+    auto vended = std::make_shared<std::atomic<bool>>(false);
+
+    return [wrap_plist, inner_afc, vended](std::span<const uint8_t> req) -> std::vector<uint8_t> {
+        /* Detect AFC magic "CFA6LPAA" vs initial plist handshake */
+        if (req.size() >= 8 && std::memcmp(req.data(), "CFA6LPAA", 8) == 0) {
+            return inner_afc(req);
         }
+        if (req.size() > 4) {
+            auto parsed = plist_parse(req.subspan(4));
+            if (parsed && parsed->is_dict() && parsed->find("Command")) {
+                vended->store(true);
+                PlistDict resp;
+                resp["Status"] = "Complete";
+                return wrap_plist(PlistValue(std::move(resp)));
+            }
+        }
+        if (vended->load()) return inner_afc(req);
+        return {};
+    };
+}
 
-        PlistDict batch;
-        batch["Status"]       = "BrowsingApplications";
-        batch["CurrentIndex"] = static_cast<int64_t>(0);
-        batch["CurrentAmount"] = static_cast<int64_t>(list.size());
-        batch["CurrentList"]  = PlistValue(std::move(list));
+MockTcpServiceHandler MockUsbTransport::make_screenshotr_handler() {
+    auto wrap_plist = [](const PlistValue& v) {
+        std::string xml = plist_to_xml(v);
+        std::vector<uint8_t> out(4 + xml.size());
+        uint32_t n = static_cast<uint32_t>(xml.size());
+        out[0] = static_cast<uint8_t>((n >> 24) & 0xFFu);
+        out[1] = static_cast<uint8_t>((n >> 16) & 0xFFu);
+        out[2] = static_cast<uint8_t>((n >> 8) & 0xFFu);
+        out[3] = static_cast<uint8_t>(n & 0xFFu);
+        std::memcpy(out.data() + 4, xml.data(), xml.size());
+        return out;
+    };
 
-        PlistDict done;
-        done["Status"] = "Complete";
+    return [wrap_plist](std::span<const uint8_t> req) -> std::vector<uint8_t> {
+        if (req.size() <= 4) return {};
+        auto parsed = plist_parse(req.subspan(4));
+        if (!parsed || !parsed->is_array() || parsed->as_array()->empty()) return {};
+        const auto& arr = *parsed->as_array();
+        const auto* tag = arr[0].as_string();
+        if (!tag) return {};
 
-        auto p1 = wrap_plist(PlistValue(std::move(batch)));
-        auto p2 = wrap_plist(PlistValue(std::move(done)));
-        p1.insert(p1.end(), p2.begin(), p2.end());
-        return p1;
+        if (*tag == "DLMessageVersionExchange") {
+            PlistArray resp;
+            resp.emplace_back("DLMessageVersionExchange");
+            resp.emplace_back("DLVersionsOk");
+            resp.emplace_back(static_cast<int64_t>(400));
+            return wrap_plist(PlistValue(std::move(resp)));
+        }
+        if (*tag == "DLMessageProcessMessage") {
+            PlistDict body;
+            body["MessageType"]    = "ScreenShotReply";
+            body["ScreenShotData"] = ScreenshotClient::make_demo_png(64, 112);
+            PlistArray resp;
+            resp.emplace_back("DLMessageProcessMessage");
+            resp.emplace_back(std::move(body));
+            return wrap_plist(PlistValue(std::move(resp)));
+        }
+        return {};
+    };
+}
+
+MockTcpServiceHandler MockUsbTransport::make_crash_report_handler() {
+    /* Reuses AFC framing with pre-populated realistic .ips / .crash files */
+    auto inner = make_afc_handler();
+    /* Populate crash report files cleanly using a dedicated AFC-compatible handler */
+    struct Node { bool is_dir = false; std::vector<uint8_t> data; };
+    struct Handle { std::string path; size_t offset = 0; };
+    struct State {
+        std::mutex mu;
+        std::map<std::string, Node> fs;
+        std::unordered_map<uint64_t, Handle> handles;
+        uint64_t next_h = 1;
+        State() {
+            fs["/"] = {true, {}};
+            const std::string r1 = "{\"app_name\":\"SpringBoard\",\"timestamp\":\"2026-12-24 01:02:03\",\"os_version\":\"iPhone OS 18.2 (22C150)\",\"exception\":\"EXC_BAD_ACCESS\"}\n";
+            const std::string r2 = "Incident Identifier: CIDERBUS-CRASH-002\nProcess: CiderBusDemo [412]\nException Type: EXC_CRASH (SIGABRT)\n";
+            fs["/SpringBoard-2026-12-24-010203.ips"] = {false, std::vector<uint8_t>(r1.begin(), r1.end())};
+            fs["/CiderBusDemo-2026-12-24-021500.crash"] = {false, std::vector<uint8_t>(r2.begin(), r2.end())};
+        }
+    };
+    auto st = std::make_shared<State>();
+    auto read_le64 = [](const uint8_t* p) -> uint64_t {
+        uint64_t v = 0;
+        for (int i = 0; i < 8; ++i) v |= (static_cast<uint64_t>(p[i]) << (i * 8));
+        return v;
+    };
+    auto write_le64 = [](uint8_t* p, uint64_t v) {
+        for (int i = 0; i < 8; ++i) p[i] = static_cast<uint8_t>((v >> (i * 8)) & 0xFFu);
+    };
+    auto make_pkt = [write_le64](uint64_t num, uint64_t op, std::span<const uint8_t> hdr, std::span<const uint8_t> pay) {
+        uint64_t hlen = 40 + hdr.size();
+        uint64_t elen = hlen + pay.size();
+        std::vector<uint8_t> out(static_cast<size_t>(elen), 0);
+        std::memcpy(out.data(), "CFA6LPAA", 8);
+        write_le64(out.data() + 8, elen);
+        write_le64(out.data() + 16, hlen);
+        write_le64(out.data() + 24, num);
+        write_le64(out.data() + 32, op);
+        if (!hdr.empty()) std::memcpy(out.data() + 40, hdr.data(), hdr.size());
+        if (!pay.empty()) std::memcpy(out.data() + static_cast<size_t>(hlen), pay.data(), pay.size());
+        return out;
+    };
+    (void)inner;
+    return [st, read_le64, write_le64, make_pkt](std::span<const uint8_t> req) -> std::vector<uint8_t> {
+        if (req.size() < 40 || std::memcmp(req.data(), "CFA6LPAA", 8) != 0) return {};
+        uint64_t hlen = read_le64(req.data() + 16);
+        uint64_t pnum = read_le64(req.data() + 24);
+        uint64_t op   = read_le64(req.data() + 32);
+        const uint8_t* hb = req.data() + 40;
+        size_t hbl = (hlen > 40 && hlen <= req.size()) ? static_cast<size_t>(hlen - 40) : 0;
+        auto cstr = [&](size_t off = 0) -> std::string {
+            if (off >= hbl) return {};
+            size_t e = off;
+            while (e < hbl && hb[e] != 0) ++e;
+            return std::string(reinterpret_cast<const char*>(hb + off), e - off);
+        };
+        auto status_pkt = [&](uint64_t code) {
+            uint8_t b[8]; write_le64(b, code);
+            return make_pkt(pnum, 1, b, {});
+        };
+        std::lock_guard<std::mutex> lk(st->mu);
+        if (op == 0x03 /* READ_DIR */) {
+            std::vector<uint8_t> out;
+            auto add = [&](const std::string& n) { out.insert(out.end(), n.begin(), n.end()); out.push_back(0); };
+            add("."); add("..");
+            for (const auto& [p, _] : st->fs) {
+                if (p.size() > 1 && p[0] == '/') add(p.substr(1));
+            }
+            return make_pkt(pnum, 0x02, {}, out);
+        }
+        if (op == 0x0A /* GET_FILE_INFO */) {
+            std::string p = cstr();
+            if (p.empty() || p[0] != '/') p.insert(p.begin(), '/');
+            auto it = st->fs.find(p);
+            if (it == st->fs.end()) return status_pkt(8);
+            std::vector<uint8_t> out;
+            auto kv = [&](const std::string& k, const std::string& v) {
+                out.insert(out.end(), k.begin(), k.end()); out.push_back(0);
+                out.insert(out.end(), v.begin(), v.end()); out.push_back(0);
+            };
+            kv("st_size", std::to_string(it->second.data.size()));
+            kv("st_ifmt", it->second.is_dir ? "S_IFDIR" : "S_IFREG");
+            return make_pkt(pnum, 0x02, {}, out);
+        }
+        if (op == 0x0D /* FILE_OPEN */) {
+            if (hbl < 9) return status_pkt(7);
+            std::string p = cstr(8);
+            if (p.empty() || p[0] != '/') p.insert(p.begin(), '/');
+            if (!st->fs.contains(p)) return status_pkt(8);
+            uint64_t h = st->next_h++;
+            st->handles[h] = {p, 0};
+            uint8_t b[8]; write_le64(b, h);
+            return make_pkt(pnum, 0x0E, b, {});
+        }
+        if (op == 0x0F /* READ */) {
+            if (hbl < 16) return status_pkt(7);
+            uint64_t h = read_le64(hb), len = read_le64(hb + 8);
+            auto hit = st->handles.find(h);
+            if (hit == st->handles.end()) return status_pkt(7);
+            const auto& d = st->fs[hit->second.path].data;
+            if (hit->second.offset >= d.size()) return make_pkt(pnum, 0x02, {}, {});
+            size_t avail = std::min<size_t>(static_cast<size_t>(len), d.size() - hit->second.offset);
+            std::vector<uint8_t> ch(d.begin() + static_cast<ptrdiff_t>(hit->second.offset),
+                                    d.begin() + static_cast<ptrdiff_t>(hit->second.offset + avail));
+            hit->second.offset += avail;
+            return make_pkt(pnum, 0x02, {}, ch);
+        }
+        if (op == 0x14 /* FILE_CLOSE */) {
+            if (hbl >= 8) st->handles.erase(read_le64(hb));
+            return status_pkt(0);
+        }
+        return status_pkt(1);
+    };
+}
+
+MockTcpServiceHandler MockUsbTransport::make_image_mounter_handler() {
+    auto wrap_plist = [](const PlistValue& v) {
+        std::string xml = plist_to_xml(v);
+        std::vector<uint8_t> out(4 + xml.size());
+        uint32_t n = static_cast<uint32_t>(xml.size());
+        out[0] = static_cast<uint8_t>((n >> 24) & 0xFFu);
+        out[1] = static_cast<uint8_t>((n >> 16) & 0xFFu);
+        out[2] = static_cast<uint8_t>((n >> 8) & 0xFFu);
+        out[3] = static_cast<uint8_t>(n & 0xFFu);
+        std::memcpy(out.data() + 4, xml.data(), xml.size());
+        return out;
+    };
+    struct State {
+        std::mutex mu;
+        size_t expected_bytes = 0;
+        size_t received_bytes = 0;
+        std::vector<std::vector<uint8_t>> mounted_sigs;
+    };
+    auto st = std::make_shared<State>();
+    return [wrap_plist, st](std::span<const uint8_t> req) -> std::vector<uint8_t> {
+        std::lock_guard<std::mutex> lk(st->mu);
+        if (st->expected_bytes > 0) {
+            st->received_bytes += req.size();
+            if (st->received_bytes >= st->expected_bytes) {
+                st->expected_bytes = 0;
+                st->received_bytes = 0;
+                PlistDict done;
+                done["Status"] = "Complete";
+                return wrap_plist(PlistValue(std::move(done)));
+            }
+            return {};
+        }
+        if (req.size() <= 4) return {};
+        auto parsed = plist_parse(req.subspan(4));
+        if (!parsed || !parsed->is_dict()) return {};
+        const auto* c = parsed->find("Command");
+        if (!c || !c->as_string()) return {};
+        const std::string& cmd = *c->as_string();
+
+        if (cmd == "LookupImage") {
+            PlistArray sigs;
+            for (const auto& s : st->mounted_sigs) sigs.emplace_back(s);
+            PlistDict resp;
+            resp["ImageSignature"] = PlistValue(std::move(sigs));
+            return wrap_plist(PlistValue(std::move(resp)));
+        }
+        if (cmd == "ReceiveBytes") {
+            if (auto* sz = parsed->find("ImageSize"); sz && sz->as_int()) {
+                st->expected_bytes = static_cast<size_t>(*sz->as_int());
+                st->received_bytes = 0;
+            }
+            PlistDict resp;
+            resp["Status"] = "ReceiveBytesAck";
+            return wrap_plist(PlistValue(std::move(resp)));
+        }
+        if (cmd == "MountImage") {
+            if (auto* sig = parsed->find("ImageSignature"); sig && sig->as_data()) {
+                st->mounted_sigs.push_back(*sig->as_data());
+            }
+            PlistDict resp;
+            resp["Status"] = "Complete";
+            return wrap_plist(PlistValue(std::move(resp)));
+        }
+        if (cmd == "UnmountImage") {
+            st->mounted_sigs.clear();
+            PlistDict resp;
+            resp["Status"] = "Complete";
+            return wrap_plist(PlistValue(std::move(resp)));
+        }
+        return {};
+    };
+}
+
+MockTcpServiceHandler MockUsbTransport::make_process_inspector_handler() {
+    auto wrap_plist = [](const PlistValue& v) {
+        std::string xml = plist_to_xml(v);
+        std::vector<uint8_t> out(4 + xml.size());
+        uint32_t n = static_cast<uint32_t>(xml.size());
+        out[0] = static_cast<uint8_t>((n >> 24) & 0xFFu);
+        out[1] = static_cast<uint8_t>((n >> 16) & 0xFFu);
+        out[2] = static_cast<uint8_t>((n >> 8) & 0xFFu);
+        out[3] = static_cast<uint8_t>(n & 0xFFu);
+        std::memcpy(out.data() + 4, xml.data(), xml.size());
+        return out;
+    };
+    struct Proc { int pid; std::string name; std::string bid; bool is_app; };
+    struct State {
+        std::mutex mu;
+        int next_pid = 500;
+        std::vector<Proc> procs = {
+            {1,   "launchd",       "",                      false},
+            {54,  "lockdownd",     "",                      false},
+            {68,  "SpringBoard",   "com.apple.springboard", true},
+            {142, "afcd",          "",                      false},
+            {412, "CiderBus Demo", "com.ciderbus.companion",true},
+        };
+    };
+    auto st = std::make_shared<State>();
+    return [wrap_plist, st](std::span<const uint8_t> req) -> std::vector<uint8_t> {
+        if (req.size() <= 4) return {};
+        auto parsed = plist_parse(req.subspan(4));
+        if (!parsed || !parsed->is_dict()) return {};
+        const auto* c = parsed->find("Command");
+        if (!c || !c->as_string()) return {};
+        std::lock_guard<std::mutex> lk(st->mu);
+        if (*c->as_string() == "ListProcesses") {
+            PlistArray arr;
+            for (const auto& p : st->procs) {
+                PlistDict d;
+                d["PID"]           = static_cast<int64_t>(p.pid);
+                d["Name"]          = p.name;
+                d["BundleID"]      = p.bid;
+                d["IsApplication"] = p.is_app;
+                arr.emplace_back(std::move(d));
+            }
+            PlistDict resp;
+            resp["Processes"] = PlistValue(std::move(arr));
+            return wrap_plist(PlistValue(std::move(resp)));
+        }
+        if (*c->as_string() == "LaunchApp") {
+            std::string bid = parsed->find("BundleID") ? parsed->find("BundleID")->to_display_string() : "app";
+            int pid = st->next_pid++;
+            st->procs.push_back({pid, bid, bid, true});
+            PlistDict resp; resp["PID"] = static_cast<int64_t>(pid);
+            return wrap_plist(PlistValue(std::move(resp)));
+        }
+        if (*c->as_string() == "KillProcess") {
+            int pid = (parsed->find("PID") && parsed->find("PID")->as_int()) ? static_cast<int>(*parsed->find("PID")->as_int()) : 0;
+            st->procs.erase(std::remove_if(st->procs.begin(), st->procs.end(),
+                [&](const Proc& p) { return p.pid == pid; }), st->procs.end());
+            PlistDict resp; resp["Status"] = "Killed";
+            return wrap_plist(PlistValue(std::move(resp)));
+        }
+        return {};
+    };
+}
+
+MockTcpServiceHandler MockUsbTransport::make_profile_manager_handler() {
+    auto wrap_plist = [](const PlistValue& v) {
+        std::string xml = plist_to_xml(v);
+        std::vector<uint8_t> out(4 + xml.size());
+        uint32_t n = static_cast<uint32_t>(xml.size());
+        out[0] = static_cast<uint8_t>((n >> 24) & 0xFFu);
+        out[1] = static_cast<uint8_t>((n >> 16) & 0xFFu);
+        out[2] = static_cast<uint8_t>((n >> 8) & 0xFFu);
+        out[3] = static_cast<uint8_t>(n & 0xFFu);
+        std::memcpy(out.data() + 4, xml.data(), xml.size());
+        return out;
+    };
+    struct Prof { std::string uuid, name, type, team, exp; };
+    struct State {
+        std::mutex mu;
+        int seq = 2;
+        std::vector<Prof> list = {
+            {"A1B2C3D4-1111-4444-8888-CIDERBUS0001", "CiderBus Dev Wildcard", "Provisioning", "CIDERBUS10", "2027-12-24"},
+        };
+    };
+    auto st = std::make_shared<State>();
+    return [wrap_plist, st](std::span<const uint8_t> req) -> std::vector<uint8_t> {
+        if (req.size() <= 4) return {};
+        auto parsed = plist_parse(req.subspan(4));
+        if (!parsed || !parsed->is_dict()) return {};
+        const auto* m = parsed->find("MessageType");
+        if (!m || !m->as_string()) return {};
+        std::lock_guard<std::mutex> lk(st->mu);
+        if (*m->as_string() == "CopyAll") {
+            PlistArray arr;
+            for (const auto& p : st->list) {
+                PlistDict d;
+                d["UUID"]           = p.uuid;
+                d["Name"]           = p.name;
+                d["Type"]           = p.type;
+                d["TeamID"]         = p.team;
+                d["ExpirationDate"] = p.exp;
+                arr.emplace_back(std::move(d));
+            }
+            PlistDict resp;
+            resp["Status"]  = static_cast<int64_t>(0);
+            resp["Payload"] = PlistValue(std::move(arr));
+            return wrap_plist(PlistValue(std::move(resp)));
+        }
+        if (*m->as_string() == "Install") {
+            std::string nm = parsed->find("ProfileName") ? parsed->find("ProfileName")->to_display_string() : "Installed Profile";
+            std::string tp = parsed->find("ProfileType") ? parsed->find("ProfileType")->to_display_string() : "Provisioning";
+            st->list.push_back({"CIDERBUS-PROF-000" + std::to_string(st->seq++), nm, tp, "USERTEAM", "2027-12-31"});
+            PlistDict resp; resp["Status"] = static_cast<int64_t>(0);
+            return wrap_plist(PlistValue(std::move(resp)));
+        }
+        if (*m->as_string() == "Remove") {
+            std::string uid = parsed->find("ProfileID") ? parsed->find("ProfileID")->to_display_string() : "";
+            st->list.erase(std::remove_if(st->list.begin(), st->list.end(),
+                [&](const Prof& p) { return p.uuid == uid; }), st->list.end());
+            PlistDict resp; resp["Status"] = static_cast<int64_t>(0);
+            return wrap_plist(PlistValue(std::move(resp)));
+        }
+        return {};
+    };
+}
+
+MockTcpServiceHandler MockUsbTransport::make_location_simulator_handler() {
+    return [](std::span<const uint8_t> /*req*/) -> std::vector<uint8_t> {
+        return {}; /* simulatelocation is fire-and-forget over USBMux */
     };
 }
 
@@ -1032,11 +1546,19 @@ void MockUsbTransport::attach_v12_services(
     std::string udid)
 {
     cfg.tcp_services[62078] = make_lockdownd_handler(
-        std::move(device_name), std::move(product_type), std::move(product_version), std::move(udid));
+        device_name, product_type, product_version, std::move(udid));
     cfg.tcp_services[62079] = make_afc_handler();
     cfg.tcp_services[62080] = make_syslog_handler();
     cfg.tcp_services[62081] = make_diagnostics_handler();
     cfg.tcp_services[62082] = make_install_proxy_handler();
+    cfg.tcp_services[62083] = make_mobilebackup2_handler(device_name, product_type, product_version);
+    cfg.tcp_services[62084] = make_house_arrest_handler();
+    cfg.tcp_services[62085] = make_screenshotr_handler();
+    cfg.tcp_services[62086] = make_crash_report_handler();
+    cfg.tcp_services[62087] = make_image_mounter_handler();
+    cfg.tcp_services[62088] = make_process_inspector_handler();
+    cfg.tcp_services[62089] = make_profile_manager_handler();
+    cfg.tcp_services[62090] = make_location_simulator_handler();
     cfg.tcp_services[22] = [](std::span<const uint8_t> req) {
         std::string resp = "SSH-2.0-OpenSSH_CiderBusMock\r\n" +
                            std::string(reinterpret_cast<const char*>(req.data()), req.size());

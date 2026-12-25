@@ -79,6 +79,12 @@ public:
         AfcProgressCallback progress = nullptr,
         uint32_t timeout_ms = 10000);
 
+    idevice_status_t push_file(
+        const std::string& local_path,
+        std::string_view remote_path,
+        AfcProgressCallback progress = nullptr,
+        uint32_t timeout_ms = 10000);
+
 private:
     struct AfcReply {
         uint64_t operation = 0;

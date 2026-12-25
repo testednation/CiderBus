@@ -28,11 +28,11 @@ inline uint32_t read_be32(const uint8_t* src) {
            static_cast<uint32_t>(src[3]);
 }
 
-bool recv_exact_mux(MuxConnection& conn, uint8_t* dst, size_t len, uint32_t timeout_ms, idevice_status_t& err) {
+bool recv_exact_tls(TlsChannel& tls, uint8_t* dst, size_t len, uint32_t timeout_ms, idevice_status_t& err) {
     size_t got_total = 0;
     while (got_total < len) {
         size_t chunk = 0;
-        err = conn.recv(std::span<uint8_t>(dst + got_total, len - got_total), chunk, timeout_ms);
+        err = tls.recv(std::span<uint8_t>(dst + got_total, len - got_total), chunk, timeout_ms);
         if (err != IDEVICE_OK || chunk == 0) return false;
         got_total += chunk;
     }
@@ -61,9 +61,11 @@ std::unique_ptr<LockdownClient> LockdownClient::connect(
 }
 
 LockdownClient::LockdownClient(std::shared_ptr<MuxConnection> conn)
-    : conn_(std::move(conn)) {}
+    : conn_(std::move(conn)),
+      tls_(std::make_unique<TlsChannel>(conn_)) {}
 
 LockdownClient::~LockdownClient() {
+    if (tls_) tls_->shutdown();
     if (conn_) conn_->close();
 }
 
@@ -73,18 +75,18 @@ idevice_status_t LockdownClient::rpc_plist(
     uint32_t timeout_ms)
 {
     response_xml.clear();
-    if (!conn_) return IDEVICE_ERR_CLOSED;
+    if (!conn_ || !tls_) return IDEVICE_ERR_CLOSED;
 
     std::vector<uint8_t> pkt(4 + request_xml.size());
     write_be32(pkt.data(), static_cast<uint32_t>(request_xml.size()));
     std::memcpy(pkt.data() + 4, request_xml.data(), request_xml.size());
 
     size_t sent = 0;
-    idevice_status_t st = conn_->send(pkt, sent, timeout_ms);
+    idevice_status_t st = tls_->send(pkt, sent, timeout_ms);
     if (st != IDEVICE_OK) return st;
 
     uint8_t len_buf[4] = {};
-    if (!recv_exact_mux(*conn_, len_buf, sizeof(len_buf), timeout_ms, st)) {
+    if (!recv_exact_tls(*tls_, len_buf, sizeof(len_buf), timeout_ms, st)) {
         return st == IDEVICE_OK ? IDEVICE_ERR_CLOSED : st;
     }
     const uint32_t resp_len = read_be32(len_buf);
@@ -93,7 +95,7 @@ idevice_status_t LockdownClient::rpc_plist(
     }
 
     response_xml.resize(resp_len);
-    if (!recv_exact_mux(*conn_, reinterpret_cast<uint8_t*>(response_xml.data()), resp_len, timeout_ms, st)) {
+    if (!recv_exact_tls(*tls_, reinterpret_cast<uint8_t*>(response_xml.data()), resp_len, timeout_ms, st)) {
         return st == IDEVICE_OK ? IDEVICE_ERR_CLOSED : st;
     }
     return IDEVICE_OK;
@@ -106,6 +108,8 @@ PlistValue PairRecord::to_plist() const {
     d["HostCertificate"]   = host_certificate;
     d["DeviceCertificate"] = device_certificate;
     d["RootCertificate"]   = root_certificate;
+    if (!host_private_key.empty()) d["HostPrivateKey"] = host_private_key;
+    if (!root_private_key.empty()) d["RootPrivateKey"] = root_private_key;
     if (!escrow_bag.empty()) {
         d["EscrowBag"] = escrow_bag;
     }
@@ -117,8 +121,10 @@ bool PairRecord::from_plist(const PlistValue& v, PairRecord& out) {
     if (auto* p = v.find("HostID"); p && p->as_string()) out.host_id = *p->as_string();
     if (auto* p = v.find("SystemBUID"); p && p->as_string()) out.system_buid = *p->as_string();
     if (auto* p = v.find("HostCertificate"); p && p->as_data()) out.host_certificate = *p->as_data();
+    if (auto* p = v.find("HostPrivateKey"); p && p->as_data()) out.host_private_key = *p->as_data();
     if (auto* p = v.find("DeviceCertificate"); p && p->as_data()) out.device_certificate = *p->as_data();
     if (auto* p = v.find("RootCertificate"); p && p->as_data()) out.root_certificate = *p->as_data();
+    if (auto* p = v.find("RootPrivateKey"); p && p->as_data()) out.root_private_key = *p->as_data();
     if (auto* p = v.find("EscrowBag"); p && p->as_data()) out.escrow_bag = *p->as_data();
     return !out.host_id.empty();
 }
@@ -250,17 +256,23 @@ idevice_status_t LockdownClient::enter_recovery(uint32_t timeout_ms) {
 }
 
 idevice_status_t LockdownClient::pair(PairRecord& in_out_record, uint32_t timeout_ms) {
-    if (in_out_record.host_certificate.empty()) {
-        const char* stub = "CIDERBUS-HOST-CERT-V1";
-        in_out_record.host_certificate.assign(stub, stub + std::strlen(stub));
-    }
-    if (in_out_record.root_certificate.empty()) {
-        const char* stub = "CIDERBUS-ROOT-CERT-V1";
-        in_out_record.root_certificate.assign(stub, stub + std::strlen(stub));
-    }
-    if (in_out_record.device_certificate.empty()) {
-        const char* stub = "CIDERBUS-DEV-CERT-V1";
-        in_out_record.device_certificate.assign(stub, stub + std::strlen(stub));
+    if (in_out_record.host_certificate.empty() ||
+        in_out_record.root_certificate.empty() ||
+        in_out_record.device_certificate.empty()) {
+        std::vector<uint8_t> dev_pub_key;
+        PlistValue pub_val;
+        if (get_value_plist("", "DevicePublicKey", pub_val, timeout_ms) == IDEVICE_OK &&
+            pub_val.as_data()) {
+            dev_pub_key = *pub_val.as_data();
+        }
+        TlsCertBundle bundle;
+        if (generate_pair_certificates(dev_pub_key, bundle)) {
+            if (in_out_record.root_certificate.empty())   in_out_record.root_certificate   = std::move(bundle.root_cert_pem);
+            if (in_out_record.root_private_key.empty())   in_out_record.root_private_key   = std::move(bundle.root_key_pem);
+            if (in_out_record.host_certificate.empty())   in_out_record.host_certificate   = std::move(bundle.host_cert_pem);
+            if (in_out_record.host_private_key.empty())   in_out_record.host_private_key   = std::move(bundle.host_key_pem);
+            if (in_out_record.device_certificate.empty()) in_out_record.device_certificate = std::move(bundle.device_cert_pem);
+        }
     }
 
     PlistDict opts;
@@ -334,6 +346,28 @@ idevice_status_t LockdownClient::start_session(
         out_enable_ssl = *ssl->as_bool();
     }
     return out_session_id.empty() ? IDEVICE_ERR_PROTOCOL : IDEVICE_OK;
+}
+
+idevice_status_t LockdownClient::upgrade_session_tls(
+    const PairRecord& record,
+    uint32_t timeout_ms,
+    bool allow_mock_fallback)
+{
+    if (!tls_) return IDEVICE_ERR_CLOSED;
+    return tls_->upgrade_to_tls(
+        record.host_certificate,
+        record.host_private_key,
+        record.root_certificate,
+        timeout_ms,
+        allow_mock_fallback);
+}
+
+bool LockdownClient::is_tls_active() const noexcept {
+    return tls_ && tls_->is_tls_active();
+}
+
+std::string LockdownClient::tls_backend() const {
+    return tls_ ? tls_->backend() : tls_backend_name();
 }
 
 idevice_status_t LockdownClient::stop_session(const std::string& session_id, uint32_t timeout_ms) {

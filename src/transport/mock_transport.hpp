@@ -72,10 +72,20 @@ public:
     /** Creates a simulated com.apple.mobile.diagnostics_relay handler. */
     static MockTcpServiceHandler make_diagnostics_handler();
 
-    /** Creates a simulated com.apple.mobile.installation_proxy handler. */
+    /** Creates a simulated com.apple.mobile.installation_proxy handler (Browse/Install/Uninstall/Archive). */
     static MockTcpServiceHandler make_install_proxy_handler();
 
-    /** Populates a MockDeviceConfig with lockdownd + AFC + Syslog + Diagnostics + InstallProxy. */
+    /** Creates v1.3.0 simulated service handlers (Backup2, HouseArrest, Screenshotr, CrashReports, DDI, Processes, Profiles, GPS). */
+    static MockTcpServiceHandler make_mobilebackup2_handler(std::string device_name, std::string product_type, std::string product_version);
+    static MockTcpServiceHandler make_house_arrest_handler();
+    static MockTcpServiceHandler make_screenshotr_handler();
+    static MockTcpServiceHandler make_crash_report_handler();
+    static MockTcpServiceHandler make_image_mounter_handler();
+    static MockTcpServiceHandler make_process_inspector_handler();
+    static MockTcpServiceHandler make_profile_manager_handler();
+    static MockTcpServiceHandler make_location_simulator_handler();
+
+    /** Populates a MockDeviceConfig with all v1.2 + v1.3 services. */
     static void attach_v12_services(
         MockDeviceConfig& cfg,
         std::string device_name,
