@@ -10,6 +10,7 @@
 #include <fstream>
 #include <iomanip>
 #include <iostream>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -27,10 +28,14 @@
 #include "mux_daemon.hpp"
 #include "port_proxy.hpp"
 #include "../protocol/afc.hpp"
+#include "../protocol/backup_vault.hpp"
+#include "../protocol/battery_analytics.hpp"
 #include "../protocol/crash_report.hpp"
 #include "../protocol/dev_tools.hpp"
 #include "../protocol/dfu.hpp"
 #include "../protocol/diagnostics.hpp"
+#include "../protocol/explorer_bridge.hpp"
+#include "../protocol/fleet_and_tools.hpp"
 #include "../protocol/house_arrest.hpp"
 #include "../protocol/install_proxy.hpp"
 #include "../protocol/ipsw_restore.hpp"
@@ -43,6 +48,7 @@
 #include "../protocol/recovery.hpp"
 #include "../protocol/screenshotr.hpp"
 #include "../protocol/syslog_relay.hpp"
+#include "../protocol/tether_and_updater.hpp"
 #include "../transport/mock_transport.hpp"
 #include "../transport/win_ioctl_transport.hpp"
 
@@ -215,7 +221,7 @@ bool write_file_bytes(const std::string& path, const std::vector<uint8_t>& data)
 
 void print_usage(const char* prog) {
     std::cout
-        << "CiderBus v1.4.0 - Apple Mobile Device USB Driver, USBMux, Explorer Shell & iTunes Parity CLI\n\n"
+        << "CiderBus v1.5.0 - Apple Mobile Device USB Driver, USBMux, Explorer Shell, iTunes Parity & Pro Tools CLI\n\n"
         << "Usage: " << prog << " [options] <command> [args...]\n\n"
         << "Global Options:\n"
         << "  --mock                          Use built-in simulated Normal/Recovery/DFU devices\n"
@@ -247,6 +253,24 @@ void print_usage(const char* prog) {
         << "  ipsw-inspect <file.ipsw>        Inspect local .ipsw ZIP & BuildManifest.plist\n"
         << "  check-update <id>               Check latest compatible iOS update for device\n"
         << "  restore-ipsw <id> <file.ipsw> [--erase] Update (preserve data) or clean restore .ipsw\n"
+        << "  battery-forecast <id> [hist.csv] Log battery health & compute 80% capacity forecast\n"
+        << "  charger-audit <id>              Audit USB-PD / charger wattage & cable health\n"
+        << "  hw-report <id> <out.html|json>  Generate printable hardware & authenticity inspection report\n"
+        << "  mount-drive <id> [letter] [port] Start RFC 4918 AFC WebDAV server (mount drive letter on Windows)\n"
+        << "  convert-heic <in.heic> <out.jpg> Convert HEIC/HEIF image to baseline JFIF JPEG\n"
+        << "  convert-mov <in.mov> <out.mp4>  Remux QuickTime MOV container to ISO MP4\n"
+        << "  mirror <id> <out.avi> [frames]  Capture live screen mirroring frames to MJPEG AVI video\n"
+        << "  vault-encrypt <dir> <password>  Encrypt local backup vault (PBKDF2-HMAC-SHA256 + AES-256-CTR)\n"
+        << "  vault-extract <dir> <pw> [pfx]  Decrypt backup & extract SMS/iMessage, Calls, Safari, Voicemails\n"
+        << "  auto-backup <root> [--keep N] [--once] Scheduled incremental backups with retention pruning\n"
+        << "  migrate <src_id> <dst_id> [dir] Device-to-device migration (media, ringtones, books, photos, backup)\n"
+        << "  make-ringtone <id> <audio> [start] [dur] [title] Trim audio with fade-in/out to .m4r & push\n"
+        << "  fleet <info|battery|screenshot|crashes|backup> [out_dir] Multi-device parallel batch runner\n"
+        << "  ipsw-catalog <product_type>     List Apple-signed IPSW firmware entries\n"
+        << "  verify-sha256 <file> <hex>      Verify local IPSW/installer file SHA-256 checksum\n"
+        << "  save-shsh2 <id> <out_dir>       Save TSS / SHSH2 XML plist ticket (.shsh2) for device\n"
+        << "  reverse-tether <id> [lport] [dport] Start USB reverse-tethering TCP/HTTP proxy bridge\n"
+        << "  check-app-update                Check GitHub Releases for newer CiderBus version\n"
         << "  backup / restore / backup-info / backup-extract Local backup via mobilebackup2\n"
         << "  afc ls/info/get/put/mkdir/rm    Browse and transfer files over com.apple.afc\n"
         << "  app-files <id> <bundle> [path]  Browse App File Sharing (com.apple.mobile.house_arrest)\n"
@@ -283,7 +307,10 @@ std::string json_esc_cli(std::string_view s) {
 void print_completions(const std::string& shell) {
     const char* cmds = "list watch wifi-scan driver-diag info pair unpair admin-status rename wifi-sync "
                        "backup-encrypt activate media ringtones books photos storage contacts calendars notes "
-                       "ipsw-inspect check-update restore-ipsw backup restore backup-info backup-extract "
+                       "ipsw-inspect check-update restore-ipsw battery-forecast charger-audit hw-report "
+                       "mount-drive convert-heic convert-mov mirror vault-encrypt vault-extract auto-backup "
+                       "migrate make-ringtone fleet ipsw-catalog verify-sha256 save-shsh2 reverse-tether "
+                       "check-app-update backup restore backup-info backup-extract "
                        "afc app-files ipa-install app-uninstall screenshot crashes crashes-zip ddi procs launch kill "
                        "profiles gps gps-clear syslog diagnostics apps proxy daemon enter-recovery exit-recovery "
                        "recovery recovery-getenv recovery-upload dfu-status dfu-send dfu-abort completions";
@@ -397,6 +424,114 @@ int main(int argc, char** argv) {
         idevice_status_t st = idevice::MobileBackup2Client::extract_backup_file(argv[argi], argv[argi + 1], argv[argi + 2]);
         std::cout << "backup-extract -> " << idevice_status_str(st) << "\n";
         return st == IDEVICE_OK ? 0 : 1;
+    }
+
+    if (cmd == "convert-heic" && argi + 1 < argc) {
+        std::string src = argv[argi], dst = argv[argi + 1];
+        idevice_status_t st = idevice::MediaTranscoder::convert_heic_file(src, dst);
+        if (json_mode) {
+            std::cout << "{\"source\":\"" << json_esc_cli(src) << "\",\"output\":\"" << json_esc_cli(dst)
+                      << "\",\"status\":\"" << idevice_status_str(st) << "\"}\n";
+        } else {
+            std::cout << "convert-heic " << src << " -> " << dst << " (" << idevice_status_str(st) << ")\n";
+        }
+        return st == IDEVICE_OK ? 0 : 1;
+    }
+
+    if (cmd == "convert-mov" && argi + 1 < argc) {
+        std::string src = argv[argi], dst = argv[argi + 1];
+        idevice_status_t st = idevice::MediaTranscoder::convert_mov_file(src, dst);
+        if (json_mode) {
+            std::cout << "{\"source\":\"" << json_esc_cli(src) << "\",\"output\":\"" << json_esc_cli(dst)
+                      << "\",\"status\":\"" << idevice_status_str(st) << "\"}\n";
+        } else {
+            std::cout << "convert-mov " << src << " -> " << dst << " (" << idevice_status_str(st) << ")\n";
+        }
+        return st == IDEVICE_OK ? 0 : 1;
+    }
+
+    if (cmd == "vault-encrypt" && argi + 1 < argc) {
+        std::string dir = argv[argi], pw = argv[argi + 1];
+        idevice_status_t st = idevice::BackupVault::encrypt_backup_directory(dir, pw);
+        if (json_mode) {
+            std::cout << "{\"backup_dir\":\"" << json_esc_cli(dir) << "\",\"encrypted\":"
+                      << (st == IDEVICE_OK ? "true" : "false") << ",\"status\":\"" << idevice_status_str(st) << "\"}\n";
+        } else {
+            std::cout << "vault-encrypt(" << dir << ") -> " << idevice_status_str(st) << "\n";
+        }
+        return st == IDEVICE_OK ? 0 : 1;
+    }
+
+    if (cmd == "vault-extract" && argi + 1 < argc) {
+        std::string dir = argv[argi], pw = argv[argi + 1];
+        std::string out_pfx = (argi + 2 < argc) ? argv[argi + 2] : "";
+        idevice::BackupArtifacts art{};
+        idevice_status_t st = idevice::BackupVault::extract_artifacts(dir, pw, art);
+        if (st != IDEVICE_OK) {
+            std::cerr << "vault-extract failed: " << idevice_status_str(st) << "\n";
+            return 1;
+        }
+        if (!out_pfx.empty()) {
+            { std::ofstream f(out_pfx + "_sms.html", std::ios::binary | std::ios::trunc); f << idevice::BackupVault::sms_to_html(art.messages); }
+            { std::ofstream f(out_pfx + "_sms.csv", std::ios::binary | std::ios::trunc); f << idevice::BackupVault::sms_to_csv(art.messages); }
+            { std::ofstream f(out_pfx + "_calls.csv", std::ios::binary | std::ios::trunc); f << idevice::BackupVault::calls_to_csv(art.calls); }
+            { std::ofstream f(out_pfx + "_bookmarks.html", std::ios::binary | std::ios::trunc); f << idevice::BackupVault::bookmarks_to_html(art.bookmarks); }
+        }
+        if (json_mode) {
+            std::cout << idevice::BackupVault::artifacts_to_json(art);
+        } else {
+            std::cout << "Extracted artifacts: messages=" << art.messages.size()
+                      << " calls=" << art.calls.size()
+                      << " bookmarks=" << art.bookmarks.size()
+                      << " voicemails=" << art.voicemails.size()
+                      << " voice_memos=" << art.voice_memos.size() << "\n";
+            if (!out_pfx.empty()) {
+                std::cout << "Wrote " << out_pfx << "_{sms.html,sms.csv,calls.csv,bookmarks.html}\n";
+            }
+        }
+        return 0;
+    }
+
+    if (cmd == "ipsw-catalog" && argi < argc) {
+        std::string pt = argv[argi];
+        auto entries = idevice::FirmwareCatalogClient::lookup_signed_firmwares(pt);
+        if (json_mode) {
+            std::cout << idevice::FirmwareCatalogClient::catalog_to_json(entries);
+        } else {
+            std::cout << "Signed IPSW Catalog for " << pt << " (" << entries.size() << " entries):\n";
+            for (const auto& e : entries) {
+                std::cout << "  iOS " << e.version << " (" << e.build_id << ") "
+                          << (e.signed_by_apple ? "[SIGNED] " : "[UNSIGNED] ") << e.url << "\n";
+            }
+        }
+        return 0;
+    }
+
+    if (cmd == "verify-sha256" && argi + 1 < argc) {
+        std::string fpath = argv[argi], expected = argv[argi + 1];
+        std::string actual;
+        bool ok = idevice::FirmwareCatalogClient::verify_ipsw_sha256(fpath, expected, &actual);
+        if (json_mode) {
+            std::cout << "{\"file\":\"" << json_esc_cli(fpath) << "\",\"actual_sha256\":\"" << actual
+                      << "\",\"expected_sha256\":\"" << json_esc_cli(expected)
+                      << "\",\"verified\":" << (ok ? "true" : "false") << "}\n";
+        } else {
+            std::cout << (ok ? "[VERIFIED] " : "[MISMATCH] ") << fpath << " sha256=" << actual << "\n";
+        }
+        return ok ? 0 : 1;
+    }
+
+    if (cmd == "check-app-update") {
+        auto info = idevice::SelfUpdater::check_github_updates(idevice::SelfUpdater::kCurrentVersion, use_mock);
+        if (json_mode) {
+            std::cout << idevice::SelfUpdater::update_to_json(info);
+        } else {
+            std::cout << "CiderBus current=" << info.current_version
+                      << " latest=" << info.latest_version
+                      << (info.update_available ? " [UPDATE AVAILABLE]" : " [UP TO DATE]")
+                      << " url=" << info.release_url << "\n";
+        }
+        return 0;
     }
 
 #ifdef _WIN32
@@ -1423,6 +1558,293 @@ int main(int argc, char** argv) {
         st = dfu->abort();
         std::cout << "dfu-abort -> " << idevice_status_str(st) << "\n";
         return st == IDEVICE_OK ? 0 : 1;
+    }
+
+    if (cmd == "battery-forecast" && argi < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi]));
+        std::string hist_csv = (argi + 1 < argc) ? argv[argi + 1] : "ciderbus_battery_history.csv";
+        idevice_status_t st = IDEVICE_OK;
+        auto sess = ctx->open_mux(id, &st);
+        if (!sess) { std::cerr << "open_mux failed: " << idevice_status_str(st) << "\n"; return 1; }
+        idevice::BatterySnapshot snap{};
+        idevice::ChargerAuditInfo chg{};
+        st = idevice::BatteryAnalyticsEngine::capture_snapshot(sess, snap, chg);
+        if (st != IDEVICE_OK) { std::cerr << "battery-forecast failed: " << idevice_status_str(st) << "\n"; return 1; }
+        idevice::BatteryAnalyticsEngine::append_history_csv(hist_csv, snap);
+        std::vector<idevice::BatterySnapshot> hist;
+        idevice::BatteryAnalyticsEngine::load_history_csv(hist_csv, hist, snap.udid);
+        auto fc = idevice::BatteryAnalyticsEngine::compute_forecast(hist);
+        if (json_mode) {
+            std::cout << idevice::BatteryAnalyticsEngine::forecast_to_json(fc);
+        } else {
+            std::cout << "Battery Health: " << std::fixed << std::setprecision(1) << fc.current_health_pct
+                      << "% (" << snap.cycle_count << " cycles, " << snap.max_mah << "/" << snap.design_mah << " mAh)\n"
+                      << "Samples: " << fc.sample_count << " | Loss/100 cycles: " << fc.loss_per_100_cycles
+                      << "% | Est. cycles to 80%: " << fc.est_cycles_to_80pct
+                      << " | Est. days: " << fc.est_days_to_80pct
+                      << " | Status: " << fc.status << "\n";
+        }
+        return 0;
+    }
+
+    if (cmd == "charger-audit" && argi < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi]));
+        idevice_status_t st = IDEVICE_OK;
+        auto sess = ctx->open_mux(id, &st);
+        if (!sess) { std::cerr << "open_mux failed: " << idevice_status_str(st) << "\n"; return 1; }
+        idevice::BatterySnapshot snap{};
+        idevice::ChargerAuditInfo chg{};
+        st = idevice::BatteryAnalyticsEngine::capture_snapshot(sess, snap, chg);
+        if (st != IDEVICE_OK) { std::cerr << "charger-audit failed: " << idevice_status_str(st) << "\n"; return 1; }
+        if (json_mode) {
+            std::cout << idevice::BatteryAnalyticsEngine::charger_to_json(chg);
+        } else {
+            std::cout << "Charger: " << chg.adapter_name << " (" << chg.family << ")\n"
+                      << "Rated: " << chg.rated_watts << "W | Live: " << chg.voltage_mv << " mV @ "
+                      << chg.current_ma << " mA (" << std::fixed << std::setprecision(1) << chg.measured_watts
+                      << " W) | Verdict: " << chg.verdict << "\n";
+        }
+        return 0;
+    }
+
+    if (cmd == "hw-report" && argi + 1 < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi]));
+        std::string out_path = argv[argi + 1];
+        std::string hist_csv = (argi + 2 < argc) ? argv[argi + 2] : "";
+        idevice_status_t st = IDEVICE_OK;
+        auto sess = ctx->open_mux(id, &st);
+        if (!sess) { std::cerr << "open_mux failed: " << idevice_status_str(st) << "\n"; return 1; }
+        idevice::HardwareInspectionReport rep{};
+        st = idevice::BatteryAnalyticsEngine::generate_inspection_report(sess, hist_csv, rep);
+        if (st != IDEVICE_OK) { std::cerr << "hw-report failed: " << idevice_status_str(st) << "\n"; return 1; }
+        bool want_json = json_mode || (out_path.size() >= 5 && out_path.substr(out_path.size() - 5) == ".json");
+        std::string content = want_json
+            ? idevice::BatteryAnalyticsEngine::report_to_json(rep)
+            : idevice::BatteryAnalyticsEngine::report_to_html(rep);
+        std::ofstream ofs(out_path, std::ios::binary | std::ios::trunc);
+        if (!ofs.is_open()) { std::cerr << "Failed to write " << out_path << "\n"; return 1; }
+        ofs << content;
+        ofs.close();
+        if (json_mode) {
+            std::cout << content;
+        } else {
+            std::cout << "Hardware inspection report written to " << out_path
+                      << " (" << content.size() << " B, factory=" << rep.factory_origin << ")\n";
+        }
+        return 0;
+    }
+
+    if (cmd == "mount-drive" && argi < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi]));
+        char drive_letter = (argi + 1 < argc && argv[argi + 1][0]) ? argv[argi + 1][0] : 'I';
+        uint16_t port = (argi + 2 < argc) ? static_cast<uint16_t>(std::stoul(argv[argi + 2])) : 0u;
+        idevice_status_t st = IDEVICE_OK;
+        auto sess = ctx->open_mux(id, &st);
+        if (!sess) { std::cerr << "open_mux failed: " << idevice_status_str(st) << "\n"; return 1; }
+        idevice::AfcWebDavServer dav(sess);
+        if (!dav.start(port)) { std::cerr << "Failed to start AFC WebDAV server\n"; return 1; }
+        idevice::AfcWebDavServer::mount_drive_letter(drive_letter, dav.bound_port());
+        std::cout << "AFC WebDAV mounted (" << drive_letter << ":) on " << dav.base_url() << " (Ctrl+C to unmount)\n";
+        std::signal(SIGINT, signal_handler);
+        std::signal(SIGTERM, signal_handler);
+        while (!g_stop.load()) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        }
+        idevice::AfcWebDavServer::unmount_drive_letter(drive_letter);
+        dav.stop();
+        return 0;
+    }
+
+    if (cmd == "mirror" && argi + 1 < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi]));
+        std::string out_avi = argv[argi + 1];
+        size_t max_frames = (argi + 2 < argc) ? static_cast<size_t>(std::stoul(argv[argi + 2])) : 4u;
+        if (max_frames == 0) max_frames = 1;
+        idevice_status_t st = IDEVICE_OK;
+        auto sess = ctx->open_mux(id, &st);
+        if (!sess) { std::cerr << "open_mux failed: " << idevice_status_str(st) << "\n"; return 1; }
+        std::vector<std::vector<uint8_t>> jpegs;
+        std::mutex fmu;
+        idevice::ScreenMirrorSession mir(sess);
+        mir.start([&](const idevice::MirrorFrame& f) {
+            std::vector<uint8_t> jpg;
+            if (idevice::MediaTranscoder::convert_heic_to_jpeg(f.png_bytes, jpg)) {
+                std::lock_guard<std::mutex> lk(fmu);
+                if (jpegs.size() < max_frames) jpegs.push_back(std::move(jpg));
+            }
+        }, 50);
+        for (int waited = 0; waited < 200; ++waited) {
+            {
+                std::lock_guard<std::mutex> lk(fmu);
+                if (jpegs.size() >= max_frames) break;
+            }
+            std::this_thread::sleep_for(std::chrono::milliseconds(25));
+        }
+        mir.stop();
+        st = idevice::ScreenMirrorSession::write_mjpeg_avi(out_avi, jpegs, 16, 16, 4);
+        if (json_mode) {
+            std::cout << "{\"avi\":\"" << json_esc_cli(out_avi) << "\",\"frames\":" << jpegs.size()
+                      << ",\"status\":\"" << idevice_status_str(st) << "\"}\n";
+        } else {
+            std::cout << "Recorded " << jpegs.size() << " frame(s) to " << out_avi
+                      << " -> " << idevice_status_str(st) << "\n";
+        }
+        return st == IDEVICE_OK ? 0 : 1;
+    }
+
+    if (cmd == "auto-backup" && argi < argc) {
+        idevice::AutoBackupConfig cfg;
+        cfg.backup_root_dir = argv[argi++];
+        bool run_once = false;
+        while (argi < argc) {
+            std::string_view fl = argv[argi++];
+            if (fl == "--keep" && argi < argc) cfg.keep_last_n = static_cast<size_t>(std::stoul(argv[argi++]));
+            else if (fl == "--once") run_once = true;
+            else if (fl == "--interval" && argi < argc) cfg.interval_sec = static_cast<uint32_t>(std::stoul(argv[argi++]));
+        }
+        idevice::AutoBackupScheduler sched(ctx, cfg);
+        if (run_once) {
+            size_t n = sched.run_once([&](const std::string& udid, idevice_status_t st, const idevice::BackupSummary& sum) {
+                if (!json_mode) {
+                    std::cout << "  [AutoBackup] " << udid << " -> " << idevice_status_str(st)
+                              << " (" << sum.file_count << " files)\n";
+                }
+            });
+            if (json_mode) {
+                std::cout << "{\"root\":\"" << json_esc_cli(cfg.backup_root_dir)
+                          << "\",\"devices_backed_up\":" << n << ",\"keep_last_n\":" << cfg.keep_last_n << "}\n";
+            } else {
+                std::cout << "AutoBackup pass completed (" << n << " device(s) backed up)\n";
+            }
+            return 0;
+        }
+        std::signal(SIGINT, signal_handler);
+        std::signal(SIGTERM, signal_handler);
+        sched.start([](const std::string& udid, idevice_status_t st, const idevice::BackupSummary& sum) {
+            std::cout << "[AutoBackup] " << udid << " -> " << idevice_status_str(st)
+                      << " (" << sum.file_count << " files)\n";
+        });
+        std::cout << "Scheduled AutoBackup running into " << cfg.backup_root_dir
+                  << " (keep=" << cfg.keep_last_n << ", interval=" << cfg.interval_sec << "s; Ctrl+C to stop)\n";
+        while (!g_stop.load()) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        sched.stop();
+        return 0;
+    }
+
+    if (cmd == "migrate" && argi + 1 < argc) {
+        uint32_t src_id = static_cast<uint32_t>(std::stoul(argv[argi]));
+        uint32_t dst_id = static_cast<uint32_t>(std::stoul(argv[argi + 1]));
+        idevice::MigrationOptions opts;
+        if (argi + 2 < argc) opts.staging_dir = argv[argi + 2];
+        idevice::MigrationSummary sum{};
+        idevice_status_t st = idevice::DeviceMigrationEngine::migrate_device(
+            ctx, src_id, dst_id, opts, sum,
+            [json_mode](int pct, const std::string& stage) {
+                if (!json_mode) std::cout << "[" << pct << "%] " << stage << "\n";
+            });
+        if (json_mode) {
+            std::cout << idevice::DeviceMigrationEngine::summary_to_json(sum);
+        } else {
+            std::cout << "migrate(" << src_id << " -> " << dst_id << ") -> " << idevice_status_str(st)
+                      << " (tracks=" << sum.tracks_copied << ", ringtones=" << sum.ringtones_copied
+                      << ", books=" << sum.books_copied << ", photos=" << sum.photos_copied
+                      << ", backup_files=" << sum.backup_files << ")\n";
+        }
+        return st == IDEVICE_OK ? 0 : 1;
+    }
+
+    if (cmd == "make-ringtone" && argi + 1 < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi]));
+        std::string audio = argv[argi + 1];
+        idevice::RingtoneBuildOptions opts;
+        if (argi + 2 < argc) opts.start_sec = std::stod(argv[argi + 2]);
+        if (argi + 3 < argc) opts.duration_sec = std::stod(argv[argi + 3]);
+        if (argi + 4 < argc) opts.title = argv[argi + 4];
+        idevice_status_t st = IDEVICE_OK;
+        auto sess = ctx->open_mux(id, &st);
+        if (!sess) { std::cerr << "open_mux failed: " << idevice_status_str(st) << "\n"; return 1; }
+        idevice::RingtoneBuildResult res{};
+        st = idevice::RingtoneMaker::create_and_push(sess, audio, opts, res);
+        if (json_mode) {
+            std::cout << "{\"output\":\"" << json_esc_cli(res.output_m4r_path)
+                      << "\",\"bytes\":" << res.output_bytes
+                      << ",\"duration_sec\":" << res.actual_duration
+                      << ",\"pcm_trimmed\":" << (res.pcm_trimmed ? "true" : "false")
+                      << ",\"status\":\"" << idevice_status_str(st) << "\"}\n";
+        } else {
+            std::cout << "Ringtone pushed (" << res.output_m4r_path << ", " << res.output_bytes
+                      << " B, " << res.actual_duration << "s) -> " << idevice_status_str(st) << "\n";
+        }
+        return st == IDEVICE_OK ? 0 : 1;
+    }
+
+    if (cmd == "fleet" && argi < argc) {
+        std::string op_str = argv[argi++];
+        std::string out_dir = (argi < argc) ? argv[argi++] : "";
+        idevice::FleetOpKind op = idevice::FleetOpKind::DeviceInfo;
+        if (op_str == "battery") op = idevice::FleetOpKind::BatteryAudit;
+        else if (op_str == "screenshot") op = idevice::FleetOpKind::CaptureScreenshot;
+        else if (op_str == "crashes") op = idevice::FleetOpKind::ExportCrashZip;
+        else if (op_str == "backup") op = idevice::FleetOpKind::BackupDevice;
+        else if (op_str != "info") { std::cerr << "Unknown fleet op: " << op_str << "\n"; return 1; }
+        auto devs = ctx->enumerate();
+        std::vector<uint32_t> ids;
+        for (const auto& d : devs) {
+            if (d.mode == IDEVICE_MODE_NORMAL) ids.push_back(d.device_id);
+        }
+        auto results = idevice::FleetManager::run_batch(ctx, ids, op, "", out_dir);
+        if (json_mode) {
+            std::cout << idevice::FleetManager::results_to_json(results);
+        } else {
+            std::cout << "Fleet [" << op_str << "] across " << results.size() << " Normal device(s):\n";
+            for (const auto& r : results) {
+                std::cout << "  [" << r.device_id << "] " << idevice_status_str(r.status)
+                          << " - " << r.detail << "\n";
+            }
+        }
+        return 0;
+    }
+
+    if (cmd == "save-shsh2" && argi + 1 < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi]));
+        std::string out_dir = argv[argi + 1];
+        idevice::Shsh2BlobResult res{};
+        idevice_status_t st = idevice::FirmwareCatalogClient::save_shsh2_blob(ctx, id, out_dir, res);
+        if (st != IDEVICE_OK) { std::cerr << "save-shsh2 failed: " << idevice_status_str(st) << "\n"; return 1; }
+        if (json_mode) {
+            std::cout << idevice::FirmwareCatalogClient::shsh2_to_json(res);
+        } else {
+            std::cout << "Saved SHSH2 blob: " << res.saved_path << " (ECID=" << res.ecid_hex
+                      << ", " << res.product_type << " iOS " << res.ios_version << ")\n";
+        }
+        return 0;
+    }
+
+    if (cmd == "reverse-tether" && argi < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi]));
+        uint16_t lport = (argi + 1 < argc) ? static_cast<uint16_t>(std::stoul(argv[argi + 1])) : 8088u;
+        uint16_t dport = (argi + 2 < argc) ? static_cast<uint16_t>(std::stoul(argv[argi + 2])) : 8080u;
+        idevice_status_t st = IDEVICE_OK;
+        auto sess = ctx->open_mux(id, &st);
+        if (!sess) { std::cerr << "open_mux failed: " << idevice_status_str(st) << "\n"; return 1; }
+        idevice::TetherBridge tb(sess);
+        if (!tb.start_reverse_bridge(lport, dport)) {
+            std::cerr << "Failed to start reverse-tether bridge on port " << lport << "\n";
+            return 1;
+        }
+        auto ts = tb.status();
+        if (json_mode) {
+            std::cout << idevice::TetherBridge::status_to_json(ts);
+            tb.stop();
+            return 0;
+        }
+        std::cout << "Reverse-tether bridge active on 127.0.0.1:" << ts.bridge_local_port
+                  << " -> device:" << ts.bridge_device_port << " (" << ts.interface_hint << "; Ctrl+C to stop)\n";
+        std::signal(SIGINT, signal_handler);
+        std::signal(SIGTERM, signal_handler);
+        while (!g_stop.load()) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        tb.stop();
+        return 0;
     }
 
     print_usage(argv[0]);

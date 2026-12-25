@@ -45,6 +45,7 @@
 #include "idevice/idevice_driver.hpp"
 #include "../protocol/afc.hpp"
 #include "../protocol/crash_report.hpp"
+#include "../protocol/explorer_bridge.hpp"
 #include "../protocol/house_arrest.hpp"
 #include "../protocol/install_proxy.hpp"
 #include "../protocol/lockdown.hpp"
@@ -510,6 +511,21 @@ public:
         return r;
     }
 
+    static bool is_auto_convert_heic_enabled() {
+        HKEY hk = nullptr;
+        if (RegOpenKeyExA(HKEY_CURRENT_USER, CIDERBUS_SHELL_REG_KEY, 0, KEY_READ, &hk) != ERROR_SUCCESS) {
+            return true; /* default ON */
+        }
+        DWORD val = 1, sz = sizeof(val), type = 0;
+        bool res = true;
+        if (RegQueryValueExA(hk, "AutoConvertHeic", nullptr, &type, reinterpret_cast<BYTE*>(&val), &sz) == ERROR_SUCCESS &&
+            type == REG_DWORD) {
+            res = (val != 0);
+        }
+        RegCloseKey(hk);
+        return res;
+    }
+
     HRESULT STDMETHODCALLTYPE GetData(FORMATETC* pfmt, STGMEDIUM* pmed) override {
         if (!pfmt || !pmed) return E_INVALIDARG;
         if (pfmt->cfFormat != CF_HDROP || !(pfmt->tymed & TYMED_HGLOBAL)) return DV_E_FORMATETC;
@@ -519,12 +535,37 @@ public:
         std::string drop_dir = std::string(temp_dir) + "CiderBusDrop";
         _mkdir(drop_dir.c_str());
 
+        const bool auto_conv = is_auto_convert_heic_enabled();
         std::string double_nul;
         for (const auto& it : items_) {
             if (!is_file_kind(it.kind)) continue;
             std::vector<uint8_t> data;
             if (!read_shell_item_bytes(it, data)) continue;
-            std::string local = drop_dir + "\\" + it.name;
+
+            std::string out_name = it.name;
+            if (auto_conv) {
+                std::string low = out_name;
+                std::transform(low.begin(), low.end(), low.begin(),
+                               [](unsigned char c) { return static_cast<char>(std::tolower(c)); });
+                if ((low.size() > 5 && (low.ends_with(".heic") || low.ends_with(".heif"))) ||
+                    idevice::MediaTranscoder::is_heic_buffer(data)) {
+                    std::vector<uint8_t> jpg;
+                    if (idevice::MediaTranscoder::convert_heic_to_jpeg(data, jpg)) {
+                        data = std::move(jpg);
+                        auto dot = out_name.find_last_of('.');
+                        out_name = (dot != std::string::npos ? out_name.substr(0, dot) : out_name) + ".jpg";
+                    }
+                } else if ((low.size() > 4 && low.ends_with(".mov")) &&
+                           idevice::MediaTranscoder::is_mov_buffer(data)) {
+                    std::vector<uint8_t> mp4;
+                    if (idevice::MediaTranscoder::remux_mov_to_mp4(data, mp4)) {
+                        data = std::move(mp4);
+                        out_name = out_name.substr(0, out_name.size() - 4) + ".mp4";
+                    }
+                }
+            }
+
+            std::string local = drop_dir + "\\" + out_name;
             std::ofstream ofs(local, std::ios::binary | std::ios::trunc);
             if (!ofs) continue;
             if (!data.empty()) ofs.write(reinterpret_cast<const char*>(data.data()), static_cast<std::streamsize>(data.size()));
@@ -1513,7 +1554,7 @@ bool register_under_root(HKEY classes_root, HKEY ns_root, const std::string& dll
 
     if (!reg_set_str(classes_root, clsid_base.c_str(), nullptr, CIDERBUS_SHELL_NAME)) return false;
     reg_set_str(classes_root, clsid_base.c_str(), "InfoTip",
-                "Browse Apple iOS devices, Photos, Music, Ringtones, App Documents, Crash Logs & AFC via CiderBus v1.4.0");
+                "Browse Apple iOS devices (Photos + HEIC->JPG, Music, Ringtones, App Docs, Crash Logs & AFC) via CiderBus v1.5.0");
     reg_set_str(classes_root, def_icon.c_str(), nullptr, icon_val.c_str());
     reg_set_str(classes_root, inproc.c_str(), nullptr, dll_path.c_str());
     reg_set_str(classes_root, inproc.c_str(), "ThreadingModel", "Apartment");

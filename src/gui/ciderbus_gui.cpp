@@ -47,10 +47,14 @@
 #include "../daemon/mux_daemon.hpp"
 #include "../daemon/port_proxy.hpp"
 #include "../protocol/afc.hpp"
+#include "../protocol/backup_vault.hpp"
+#include "../protocol/battery_analytics.hpp"
 #include "../protocol/crash_report.hpp"
 #include "../protocol/dev_tools.hpp"
 #include "../protocol/dfu.hpp"
 #include "../protocol/diagnostics.hpp"
+#include "../protocol/explorer_bridge.hpp"
+#include "../protocol/fleet_and_tools.hpp"
 #include "../protocol/house_arrest.hpp"
 #include "../protocol/install_proxy.hpp"
 #include "../protocol/ipsw_restore.hpp"
@@ -63,6 +67,7 @@
 #include "../protocol/recovery.hpp"
 #include "../protocol/screenshotr.hpp"
 #include "../protocol/syslog_relay.hpp"
+#include "../protocol/tether_and_updater.hpp"
 #include "../shell/ciderbus_shell_guid.h"
 #include "../transport/mock_transport.hpp"
 #include "../transport/win_ioctl_transport.hpp"
@@ -74,7 +79,7 @@
 namespace {
 
 constexpr int  IDI_CIDERBUS        = 101;
-constexpr int  kNumTabs            = 7;
+constexpr int  kNumTabs            = 8;
 constexpr UINT WM_APP_TRAY         = WM_APP + 1;
 constexpr UINT WM_APP_HOTPLUG      = WM_APP + 2;
 constexpr UINT WM_APP_LOG          = WM_APP + 3;
@@ -171,7 +176,7 @@ enum ControlId : int {
     IDC_BTN_APPS_CSV       = 515,
     IDC_BTN_IPA_INSTALL    = 516,
 
-    /* Tab 4: Backup, Media & Dev Tools (v1.3.0) */
+    /* Tab 4: Backup, Media & Dev Tools */
     IDC_T5_GRP_BKP         = 650,
     IDC_BTN_BACKUP_NOW     = 651,
     IDC_BTN_BACKUP_RESTORE = 652,
@@ -187,7 +192,7 @@ enum ControlId : int {
     IDC_BTN_GPS_SET        = 662,
     IDC_BTN_GPS_CLEAR      = 663,
 
-    /* Tab 5: iTunes Sync & Restore (v1.4.0) */
+    /* Tab 5: iTunes Sync & Restore */
     IDC_T6_GRP_MEDIA       = 900,
     IDC_BTN_SYNC_MEDIA     = 901,
     IDC_BTN_SYNC_RINGTONE  = 902,
@@ -214,7 +219,33 @@ enum ControlId : int {
     IDC_BTN_RESTORE_IPSW   = 923,
     IDC_T6_LBL_TIP         = 924,
 
-    /* Tab 6: Recovery & DFU */
+    /* Tab 6: Pro Tools (v1.5.0 All 14 Features) */
+    IDC_T7_GRP_DIAG        = 950,
+    IDC_BTN_BAT_GRAPH      = 951,
+    IDC_BTN_CHARGER_AUDIT  = 952,
+    IDC_BTN_HW_REPORT      = 953,
+    IDC_BTN_MOUNT_DRIVE    = 954,
+    IDC_BTN_LIVE_MIRROR    = 955,
+    IDC_CHK_HEIC_CONV      = 956,
+    IDC_BTN_CONV_HEIC      = 957,
+    IDC_BTN_RING_MAKER     = 958,
+    IDC_BTN_REV_TETHER     = 959,
+    IDC_BTN_SELF_UPDATE    = 960,
+    IDC_T7_LBL_TIP1        = 961,
+    IDC_T7_GRP_VAULT       = 962,
+    IDC_BTN_VAULT_SMS      = 963,
+    IDC_BTN_AUTO_BKP       = 964,
+    IDC_BTN_MIGRATE_DEV    = 965,
+    IDC_BTN_FLEET_AUDIT    = 966,
+    IDC_BTN_SAVE_SHSH2     = 967,
+    IDC_BTN_IPSW_CATALOG   = 968,
+    IDC_BTN_IPSW_VERIFY    = 969,
+    IDC_BTN_VAULT_ENCRYPT  = 970,
+    IDC_BTN_FLEET_SHOTS    = 971,
+    IDC_BTN_FLEET_CRASHES  = 972,
+    IDC_T7_LBL_TIP2        = 973,
+
+    /* Tab 7: Recovery & DFU */
     IDC_T4_GRP_REC         = 600,
     IDC_T4_LBL_CMD         = 601,
     IDC_EDIT_REC_CMD       = 602,
@@ -275,6 +306,7 @@ struct AppState {
     bool start_in_tray = false;
     bool auto_notify = true;
     bool auto_open_explorer = true;
+    bool auto_convert_heic = true;
     bool wifi_sync_state = true;
     bool backup_encrypt_state = false;
     int  initial_tab = 0;
@@ -284,6 +316,10 @@ struct AppState {
     std::shared_ptr<idevice::DriverContext> ctx;
     std::unique_ptr<idevice::HotplugMonitor> hotplug;
     std::unique_ptr<idevice::MuxDaemon> daemon;
+    std::unique_ptr<idevice::AfcWebDavServer> webdav;
+    std::unique_ptr<idevice::AutoBackupScheduler> auto_backup;
+    std::unique_ptr<idevice::TetherBridge> tether;
+    std::unique_ptr<idevice::ScreenMirrorSession> mirror;
     std::vector<ProxyRule> proxies;
 
     std::vector<idevice::DeviceDescriptor> devices;
@@ -1027,6 +1063,7 @@ void create_ui(HWND hwnd) {
     g_app.dark_edit_brush = CreateSolidBrush(RGB(43, 48, 59));
     g_app.auto_notify        = load_pref_bool("AutoNotify", true);
     g_app.auto_open_explorer = load_pref_bool("AutoOpenExplorer", true);
+    g_app.auto_convert_heic  = load_pref_bool("AutoConvertHeic", true);
 
     g_app.ui_font = CreateFontA(
         -12, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
@@ -1053,15 +1090,16 @@ void create_ui(HWND hwnd) {
     add_ctrl("LISTBOX", "", WS_BORDER | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
              24, 56, 790, 76, IDC_LIST_DEVICES, g_app.mono_font);
 
-    /* Win32 7-Tab Control (all 7 tabs fit cleanly on a single row) */
+    /* Win32 8-Tab Control (all 8 tabs fit cleanly on a single row) */
     HWND hTab = add_ctrl(WC_TABCONTROLA, "", TCS_TABS | WS_CLIPSIBLINGS, 12, 150, 814, 296, IDC_TAB_MAIN);
     const char* kTabTitles[kNumTabs] = {
-        "Devices && Shell",
+        "Devices",
         "Daemon && Proxy",
-        "AFC Browser",
+        "AFC",
         "Syslog && Apps",
         "Backup && Dev",
         "iTunes Sync",
+        "Pro Tools",
         "Recovery && DFU"
     };
     for (int i = 0; i < kNumTabs; ++i) {
@@ -1086,7 +1124,7 @@ void create_ui(HWND hwnd) {
 
     add_ctrl("BUTTON", "Windows Explorer Shell Namespace Extension v3 && AutoPlay (CiderBusShell.dll)", BS_GROUPBOX,
              24, 308, 790, 126, IDC_T0_GRP_SHELL, nullptr, 0);
-    add_ctrl("STATIC", "Embed 'CiderBus Apple Devices' in My Computer / This PC (Photos, Music, Ringtones, App Docs, Crash Logs, AutoPlay).",
+    add_ctrl("STATIC", "Embed 'CiderBus Apple Devices' in My Computer / This PC (Photos + HEIC->JPG, Music, Ringtones, App Docs, Crash Logs).",
              0, 38, 332, 762, 18, IDC_T0_LBL_SHELL1, nullptr, 0);
     add_ctrl("BUTTON", "Register in Explorer",   BS_PUSHBUTTON,   38,  358, 160, 28, IDC_BTN_SHELL_REG,   nullptr, 0);
     add_ctrl("BUTTON", "Unregister",             BS_PUSHBUTTON,   208, 358, 118, 28, IDC_BTN_SHELL_UNREG, nullptr, 0);
@@ -1187,7 +1225,7 @@ void create_ui(HWND hwnd) {
     add_ctrl("BUTTON", "Simulate GPS", BS_PUSHBUTTON, 368, 374, 128, 28, IDC_BTN_GPS_SET,   nullptr, 4);
     add_ctrl("BUTTON", "Clear GPS",    BS_PUSHBUTTON, 506, 374, 112, 28, IDC_BTN_GPS_CLEAR, nullptr, 4);
 
-    /* ================= TAB 5: iTunes Sync & Restore (v1.4.0 1:1 Parity) ================= */
+    /* ================= TAB 5: iTunes Sync & Restore ================= */
     add_ctrl("BUTTON", "Media, Ringtones, Books, Camera Roll && MobileSync (iTunesDB + AFC + MobileSync)", BS_GROUPBOX,
              24, 186, 790, 102, IDC_T6_GRP_MEDIA, nullptr, 5);
     add_ctrl("BUTTON", "Sync Music/Video...", BS_PUSHBUTTON, 38,  212, 142, 26, IDC_BTN_SYNC_MEDIA,    nullptr, 5);
@@ -1221,24 +1259,57 @@ void create_ui(HWND hwnd) {
     add_ctrl("STATIC", "1:1 iTunes parity: Sync media/ringtones/books/photos, export Contacts/Calendars/Notes, rename, encrypt backups && restore IPSW.",
              0, 38, 400, 760, 18, IDC_T6_LBL_TIP, nullptr, 5);
 
-    /* ================= TAB 6: Recovery & DFU ================= */
-    add_ctrl("BUTTON", "Recovery Mode (iBoot)", BS_GROUPBOX, 24, 186, 790, 114, IDC_T4_GRP_REC, nullptr, 6);
-    add_ctrl("STATIC", "iBoot Cmd/Var:", 0, 38, 214, 92, 18, IDC_T4_LBL_CMD, nullptr, 6);
-    add_ctrl("EDIT", "build-version", WS_BORDER | ES_AUTOHSCROLL, 132, 211, 396, 22, IDC_EDIT_REC_CMD, nullptr, 6);
-    add_ctrl("BUTTON", "Send iBoot Cmd", BS_PUSHBUTTON, 538, 209, 132, 26, IDC_BTN_REC_SEND,   nullptr, 6);
-    add_ctrl("BUTTON", "GetEnv",         BS_PUSHBUTTON, 678, 209, 120, 26, IDC_BTN_REC_GETENV, nullptr, 6);
+    /* ================= TAB 6: Pro Tools (v1.5.0 All 14 Features) ================= */
+    add_ctrl("BUTTON", "Battery Analytics, Virtual Drive (I:), HEIC/MOV, Mirroring, Ringtone Maker && Tethering", BS_GROUPBOX,
+             24, 186, 790, 116, IDC_T7_GRP_DIAG, nullptr, 6);
+    add_ctrl("BUTTON", "Battery Forecast",       BS_PUSHBUTTON, 38,  210, 146, 26, IDC_BTN_BAT_GRAPH,     nullptr, 6);
+    add_ctrl("BUTTON", "Charger && Cable Audit", BS_PUSHBUTTON, 192, 210, 148, 26, IDC_BTN_CHARGER_AUDIT, nullptr, 6);
+    add_ctrl("BUTTON", "Hardware Report (HTML)", BS_PUSHBUTTON, 348, 210, 156, 26, IDC_BTN_HW_REPORT,     nullptr, 6);
+    add_ctrl("BUTTON", "Mount I: Drive",         BS_PUSHBUTTON, 512, 210, 128, 26, IDC_BTN_MOUNT_DRIVE,   nullptr, 6);
+    add_ctrl("BUTTON", "Live Mirror / AVI",      BS_PUSHBUTTON, 648, 210, 150, 26, IDC_BTN_LIVE_MIRROR,   nullptr, 6);
 
-    add_ctrl("STATIC", "Image File:", 0, 38, 254, 92, 18, IDC_T4_LBL_IMG, nullptr, 6);
-    add_ctrl("EDIT", "", WS_BORDER | ES_AUTOHSCROLL, 132, 251, 396, 22, IDC_EDIT_IMG_PATH, nullptr, 6);
-    add_ctrl("BUTTON", "Browse...",       BS_PUSHBUTTON, 538, 249, 100, 26, IDC_BTN_BROWSE_IMG, nullptr, 6);
-    add_ctrl("BUTTON", "Recovery Upload", BS_PUSHBUTTON, 646, 249, 152, 26, IDC_BTN_REC_UPLOAD, nullptr, 6);
+    add_ctrl("BUTTON", "Auto HEIC->JPG (Shell)", BS_AUTOCHECKBOX, 38, 248, 168, 22, IDC_CHK_HEIC_CONV, nullptr, 6);
+    add_ctrl("BUTTON", "Convert HEIC/MOV...",    BS_PUSHBUTTON, 214, 246, 136, 26, IDC_BTN_CONV_HEIC,     nullptr, 6);
+    add_ctrl("BUTTON", "Ringtone Maker...",      BS_PUSHBUTTON, 358, 246, 138, 26, IDC_BTN_RING_MAKER,    nullptr, 6);
+    add_ctrl("BUTTON", "Reverse Tether",         BS_PUSHBUTTON, 504, 246, 136, 26, IDC_BTN_REV_TETHER,    nullptr, 6);
+    add_ctrl("BUTTON", "Check App Update",       BS_PUSHBUTTON, 648, 246, 150, 26, IDC_BTN_SELF_UPDATE,   nullptr, 6);
+    add_ctrl("STATIC", "WebDAV Virtual Drive (I:), transparent HEIC->JPG drag-out, 80% battery forecast && MJPEG AVI screen mirroring.",
+             0, 38, 280, 760, 18, IDC_T7_LBL_TIP1, nullptr, 6);
 
-    add_ctrl("BUTTON", "DFU Mode (SecureROM USB DFU 1.1)", BS_GROUPBOX, 24, 310, 790, 116, IDC_T4_GRP_DFU, nullptr, 6);
-    add_ctrl("BUTTON", "DFU Status",     BS_PUSHBUTTON, 38,  340, 150, 28, IDC_BTN_DFU_STATUS, nullptr, 6);
-    add_ctrl("BUTTON", "DFU Send Image", BS_PUSHBUTTON, 198, 340, 160, 28, IDC_BTN_DFU_SEND,   nullptr, 6);
-    add_ctrl("BUTTON", "DFU Abort",      BS_PUSHBUTTON, 368, 340, 140, 28, IDC_BTN_DFU_ABORT,  nullptr, 6);
+    add_ctrl("BUTTON", "Encrypted Backup Vault (SMS/Calls/Safari), Auto-Backup, Migration, Batch Fleet && SHSH2", BS_GROUPBOX,
+             24, 308, 790, 126, IDC_T7_GRP_VAULT, nullptr, 6);
+    add_ctrl("BUTTON", "Extract SMS/Calls...",   BS_PUSHBUTTON, 38,  332, 146, 26, IDC_BTN_VAULT_SMS,     nullptr, 6);
+    add_ctrl("BUTTON", "Auto-Backup Watch",      BS_PUSHBUTTON, 192, 332, 148, 26, IDC_BTN_AUTO_BKP,      nullptr, 6);
+    add_ctrl("BUTTON", "Migrate Device->Dev",    BS_PUSHBUTTON, 348, 332, 156, 26, IDC_BTN_MIGRATE_DEV,   nullptr, 6);
+    add_ctrl("BUTTON", "Batch Fleet Audit",      BS_PUSHBUTTON, 512, 332, 128, 26, IDC_BTN_FLEET_AUDIT,   nullptr, 6);
+    add_ctrl("BUTTON", "Save SHSH2 Blob",        BS_PUSHBUTTON, 648, 332, 150, 26, IDC_BTN_SAVE_SHSH2,    nullptr, 6);
+
+    add_ctrl("BUTTON", "IPSW Signed Catalog",    BS_PUSHBUTTON, 38,  368, 146, 26, IDC_BTN_IPSW_CATALOG,  nullptr, 6);
+    add_ctrl("BUTTON", "Verify IPSW SHA-256",    BS_PUSHBUTTON, 192, 368, 148, 26, IDC_BTN_IPSW_VERIFY,   nullptr, 6);
+    add_ctrl("BUTTON", "Encrypt Vault (AES256)", BS_PUSHBUTTON, 348, 368, 156, 26, IDC_BTN_VAULT_ENCRYPT, nullptr, 6);
+    add_ctrl("BUTTON", "Fleet Screenshots",      BS_PUSHBUTTON, 512, 368, 128, 26, IDC_BTN_FLEET_SHOTS,   nullptr, 6);
+    add_ctrl("BUTTON", "Fleet Crash ZIPs",       BS_PUSHBUTTON, 648, 368, 150, 26, IDC_BTN_FLEET_CRASHES, nullptr, 6);
+    add_ctrl("STATIC", "Zero-dependency FIPS 180-4 SHA-256, PBKDF2, AES-256-CTR, RFC 4918 WebDAV && TSS/SHSH2 built in (XP SP3-Win 11).",
+             0, 38, 404, 760, 18, IDC_T7_LBL_TIP2, nullptr, 6);
+
+    /* ================= TAB 7: Recovery & DFU ================= */
+    add_ctrl("BUTTON", "Recovery Mode (iBoot)", BS_GROUPBOX, 24, 186, 790, 114, IDC_T4_GRP_REC, nullptr, 7);
+    add_ctrl("STATIC", "iBoot Cmd/Var:", 0, 38, 214, 92, 18, IDC_T4_LBL_CMD, nullptr, 7);
+    add_ctrl("EDIT", "build-version", WS_BORDER | ES_AUTOHSCROLL, 132, 211, 396, 22, IDC_EDIT_REC_CMD, nullptr, 7);
+    add_ctrl("BUTTON", "Send iBoot Cmd", BS_PUSHBUTTON, 538, 209, 132, 26, IDC_BTN_REC_SEND,   nullptr, 7);
+    add_ctrl("BUTTON", "GetEnv",         BS_PUSHBUTTON, 678, 209, 120, 26, IDC_BTN_REC_GETENV, nullptr, 7);
+
+    add_ctrl("STATIC", "Image File:", 0, 38, 254, 92, 18, IDC_T4_LBL_IMG, nullptr, 7);
+    add_ctrl("EDIT", "", WS_BORDER | ES_AUTOHSCROLL, 132, 251, 396, 22, IDC_EDIT_IMG_PATH, nullptr, 7);
+    add_ctrl("BUTTON", "Browse...",       BS_PUSHBUTTON, 538, 249, 100, 26, IDC_BTN_BROWSE_IMG, nullptr, 7);
+    add_ctrl("BUTTON", "Recovery Upload", BS_PUSHBUTTON, 646, 249, 152, 26, IDC_BTN_REC_UPLOAD, nullptr, 7);
+
+    add_ctrl("BUTTON", "DFU Mode (SecureROM USB DFU 1.1)", BS_GROUPBOX, 24, 310, 790, 116, IDC_T4_GRP_DFU, nullptr, 7);
+    add_ctrl("BUTTON", "DFU Status",     BS_PUSHBUTTON, 38,  340, 150, 28, IDC_BTN_DFU_STATUS, nullptr, 7);
+    add_ctrl("BUTTON", "DFU Send Image", BS_PUSHBUTTON, 198, 340, 160, 28, IDC_BTN_DFU_SEND,   nullptr, 7);
+    add_ctrl("BUTTON", "DFU Abort",      BS_PUSHBUTTON, 368, 340, 140, 28, IDC_BTN_DFU_ABORT,  nullptr, 7);
     add_ctrl("STATIC", "Tip: Choose an Image File above, select a DFU-mode device, and click DFU Send Image (2048B blocks with live progress).",
-             0, 38, 384, 762, 18, IDC_T4_LBL_DFUTIP, nullptr, 6);
+             0, 38, 384, 762, 18, IDC_T4_LBL_DFUTIP, nullptr, 7);
 
     /* ================= Iconic iTunes-Style Storage Capacity Bar ================= */
     add_ctrl("STATIC", "", SS_OWNERDRAW, 12, 452, 814, 38, IDC_STORAGE_BAR);
@@ -1263,18 +1334,19 @@ void create_ui(HWND hwnd) {
     g_app.nid.uCallbackMessage = WM_APP_TRAY;
     g_app.nid.hIcon            = g_app.icon_small ? g_app.icon_small
                                                   : LoadIconA(nullptr, IDI_APPLICATION);
-    std::strncpy(g_app.nid.szTip, "CiderBus v1.4.0 - Apple Mobile Device Driver & iTunes Parity", sizeof(g_app.nid.szTip) - 1);
+    std::strncpy(g_app.nid.szTip, "CiderBus v1.5.0 - Apple Mobile Device Driver & Pro Suite", sizeof(g_app.nid.szTip) - 1);
     g_app.tray_added = (Shell_NotifyIconA(NIM_ADD, &g_app.nid) != FALSE);
 
     CheckDlgButton(hwnd, IDC_CHK_HOTPLUG,       BST_CHECKED);
     CheckDlgButton(hwnd, IDC_CHK_AUTO_NOTIFY,   g_app.auto_notify ? BST_CHECKED : BST_UNCHECKED);
     CheckDlgButton(hwnd, IDC_CHK_AUTO_EXPLORER, g_app.auto_open_explorer ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(hwnd, IDC_CHK_HEIC_CONV,     g_app.auto_convert_heic ? BST_CHECKED : BST_UNCHECKED);
     if (g_app.use_mock) CheckDlgButton(hwnd, IDC_CHK_MOCK, BST_CHECKED);
 
     SendMessageA(hTab, TCM_SETCURSEL, static_cast<WPARAM>(g_app.initial_tab), 0);
     select_tab(g_app.initial_tab);
 
-    append_log("CiderBus v1.4.0 Control Center started (Auto-Detect Notify + Auto-Open Explorer + 1:1 iTunes Parity).");
+    append_log("CiderBus v1.5.0 Control Center started (Auto-Detect + 1:1 iTunes Parity + Pro Tools Suite).");
     switch_transport(g_app.use_mock);
 }
 
@@ -2505,6 +2577,341 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             });
             return 0;
         }
+        /* Tab 6: Pro Tools (v1.5.0 All 14 Features) */
+        case IDC_BTN_BAT_GRAPH: {
+            const auto* dev = get_selected_device();
+            if (!dev || dev->mode != IDEVICE_MODE_NORMAL) { append_log("Select a Normal-mode device for Battery Forecast."); return 0; }
+            auto ctx = g_app.ctx;
+            uint32_t dev_id = dev->device_id;
+            char tmp[MAX_PATH] = {};
+            GetTempPathA(MAX_PATH, tmp);
+            std::string hist_csv = std::string(tmp) + "ciderbus_battery_history.csv";
+            run_async_task("Battery History & 80% Forecast", [ctx, dev_id, hist_csv]() {
+                auto sess = ctx->open_mux(dev_id);
+                if (!sess) { post_log("open_mux failed."); return; }
+                idevice::BatterySnapshot snap{};
+                idevice::ChargerAuditInfo chg{};
+                idevice_status_t st = idevice::BatteryAnalyticsEngine::capture_snapshot(sess, snap, chg);
+                if (st != IDEVICE_OK) { post_log("Battery capture failed."); return; }
+                idevice::BatteryAnalyticsEngine::append_history_csv(hist_csv, snap);
+                std::vector<idevice::BatterySnapshot> hist;
+                idevice::BatteryAnalyticsEngine::load_history_csv(hist_csv, hist, snap.udid);
+                auto fc = idevice::BatteryAnalyticsEngine::compute_forecast(hist);
+                post_progress(100, "Battery forecast ready");
+                std::ostringstream os;
+                os << std::fixed << std::setprecision(1)
+                   << "Battery Forecast (" << fc.sample_count << " sample(s)): Health=" << fc.current_health_pct
+                   << "% (" << snap.max_mah << "/" << snap.design_mah << " mAh, " << snap.max_wh << " Wh) | "
+                   << "Status=" << fc.status << " | Est. to 80%: ~" << fc.est_cycles_to_80pct
+                   << " cycles (~" << fc.est_days_to_80pct << " days) | History: " << hist_csv;
+                post_log(os.str());
+            });
+            return 0;
+        }
+        case IDC_BTN_CHARGER_AUDIT: {
+            const auto* dev = get_selected_device();
+            if (!dev || dev->mode != IDEVICE_MODE_NORMAL) { append_log("Select a Normal-mode device for Charger Audit."); return 0; }
+            auto ctx = g_app.ctx;
+            uint32_t dev_id = dev->device_id;
+            run_async_task("Charger & Cable Audit", [ctx, dev_id]() {
+                auto sess = ctx->open_mux(dev_id);
+                idevice::BatterySnapshot snap{};
+                idevice::ChargerAuditInfo chg{};
+                if (!sess || idevice::BatteryAnalyticsEngine::capture_snapshot(sess, snap, chg) != IDEVICE_OK) {
+                    post_log("Charger audit failed."); return;
+                }
+                post_progress(100, "Charger audit complete");
+                std::ostringstream os;
+                os << std::fixed << std::setprecision(1)
+                   << "Charger Audit: " << chg.adapter_name << " [" << chg.family << "] | "
+                   << chg.measured_watts << " W (" << chg.voltage_mv << " mV @ " << chg.current_ma
+                   << " mA) -> " << chg.verdict;
+                post_log(os.str());
+            });
+            return 0;
+        }
+        case IDC_BTN_HW_REPORT: {
+            const auto* dev = get_selected_device();
+            if (!dev || dev->mode != IDEVICE_MODE_NORMAL) { append_log("Select a Normal-mode device for Hardware Report."); return 0; }
+            std::string dst = browse_file_dialog(true, "HTML Report (*.html)\0*.html\0JSON (*.json)\0*.json\0", "ciderbus_hardware_report.html");
+            if (dst.empty()) return 0;
+            auto ctx = g_app.ctx;
+            uint32_t dev_id = dev->device_id;
+            run_async_task("Hardware Inspection Report", [ctx, dev_id, dst]() {
+                auto sess = ctx->open_mux(dev_id);
+                if (!sess) return;
+                idevice::HardwareInspectionReport rep{};
+                idevice_status_t st = idevice::BatteryAnalyticsEngine::generate_inspection_report(sess, "", rep);
+                if (st != IDEVICE_OK) { post_log("Report generation failed."); return; }
+                bool is_json = (dst.size() > 5 && dst.substr(dst.size() - 5) == ".json");
+                std::string body = is_json ? idevice::BatteryAnalyticsEngine::report_to_json(rep)
+                                           : idevice::BatteryAnalyticsEngine::report_to_html(rep);
+                std::vector<uint8_t> bytes(body.begin(), body.end());
+                if (write_file_bytes(dst, bytes)) {
+                    post_progress(100, "Hardware report saved");
+                    post_log("Exported Hardware & Authenticity Report -> " + dst);
+                }
+            });
+            return 0;
+        }
+        case IDC_BTN_MOUNT_DRIVE: {
+            if (g_app.webdav && g_app.webdav->is_running()) {
+                idevice::AfcWebDavServer::unmount_drive_letter('I');
+                g_app.webdav->stop();
+                g_app.webdav.reset();
+                SetDlgItemTextA(hwnd, IDC_BTN_MOUNT_DRIVE, "Mount I: Drive");
+                append_log("Unmounted Virtual Drive I: and stopped AFC WebDAV loopback server.");
+                return 0;
+            }
+            const auto* dev = get_selected_device();
+            if (!dev || dev->mode != IDEVICE_MODE_NORMAL) { append_log("Select a Normal-mode device to mount Virtual Drive I:."); return 0; }
+            auto sess = g_app.ctx->open_mux(dev->device_id);
+            if (!sess) { append_log("open_mux failed."); return 0; }
+            auto srv = std::make_unique<idevice::AfcWebDavServer>(sess);
+            if (!srv->start(0)) { append_log("Failed to start AFC WebDAV server."); return 0; }
+            uint16_t port = srv->bound_port();
+            std::string url = srv->base_url();
+            g_app.webdav = std::move(srv);
+            SetDlgItemTextA(hwnd, IDC_BTN_MOUNT_DRIVE, "Unmount I:");
+            idevice_status_t mst = idevice::AfcWebDavServer::mount_drive_letter('I', port);
+            append_log("AFC WebDAV Virtual Drive active at " + url + " (net use I: -> " + idevice_status_str(mst) + ")");
+            return 0;
+        }
+        case IDC_BTN_LIVE_MIRROR: {
+            if (g_app.mirror && g_app.mirror->is_running()) {
+                uint64_t frames = g_app.mirror->frames_captured();
+                g_app.mirror->stop();
+                g_app.mirror.reset();
+                SetDlgItemTextA(hwnd, IDC_BTN_LIVE_MIRROR, "Live Mirror / AVI");
+                append_log("Stopped Live Screen Mirroring (" + std::to_string(frames) + " frames captured).");
+                return 0;
+            }
+            const auto* dev = get_selected_device();
+            if (!dev || dev->mode != IDEVICE_MODE_NORMAL) { append_log("Select a Normal-mode device for Live Screen Mirroring."); return 0; }
+            auto sess = g_app.ctx->open_mux(dev->device_id);
+            if (!sess) return 0;
+            auto mir = std::make_unique<idevice::ScreenMirrorSession>(sess);
+            if (mir->start([](const idevice::MirrorFrame& f) {
+                    if (f.frame_index == 1 || (f.frame_index % 10) == 0) {
+                        post_log("[MIRROR] Frame #" + std::to_string(f.frame_index) + " (" +
+                                 std::to_string(f.png_bytes.size()) + " B PNG)");
+                    }
+                }, 400)) {
+                g_app.mirror = std::move(mir);
+                SetDlgItemTextA(hwnd, IDC_BTN_LIVE_MIRROR, "Stop Mirror");
+                append_log("Started Live Screen Mirroring stream over screenshotr.");
+            }
+            return 0;
+        }
+        case IDC_CHK_HEIC_CONV:
+            g_app.auto_convert_heic = (IsDlgButtonChecked(hwnd, IDC_CHK_HEIC_CONV) == BST_CHECKED);
+            save_pref_bool("AutoConvertHeic", g_app.auto_convert_heic);
+            append_log(std::string("Explorer Shell Auto-Convert HEIC->JPG & MOV->MP4 ") +
+                       (g_app.auto_convert_heic ? "ENABLED" : "DISABLED") + ".");
+            return 0;
+        case IDC_BTN_CONV_HEIC: {
+            std::string src = browse_file_dialog(false, "iOS Media (*.heic;*.heif;*.mov)\0*.heic;*.heif;*.mov\0All Files (*.*)\0*.*\0");
+            if (src.empty()) return 0;
+            bool is_mov = (src.size() > 4 && (src.substr(src.size() - 4) == ".mov" || src.substr(src.size() - 4) == ".MOV"));
+            std::string dst = src + (is_mov ? ".mp4" : ".jpg");
+            idevice_status_t st = is_mov ? idevice::MediaTranscoder::convert_mov_file(src, dst)
+                                         : idevice::MediaTranscoder::convert_heic_file(src, dst);
+            append_log(std::string(is_mov ? "MOV->MP4" : "HEIC->JPG") + " (" + src + " -> " + dst + "): " + idevice_status_str(st));
+            return 0;
+        }
+        case IDC_BTN_RING_MAKER: {
+            const auto* dev = get_selected_device();
+            if (!dev || dev->mode != IDEVICE_MODE_NORMAL) { append_log("Select a Normal-mode device for Ringtone Maker."); return 0; }
+            std::string src = browse_file_dialog(false, "Audio (*.wav;*.mp3;*.m4a)\0*.wav;*.mp3;*.m4a\0All Files (*.*)\0*.*\0");
+            if (src.empty()) return 0;
+            auto ctx = g_app.ctx;
+            uint32_t dev_id = dev->device_id;
+            run_async_task("Ringtone Maker (.m4r)", [ctx, dev_id, src]() {
+                auto sess = ctx->open_mux(dev_id);
+                if (!sess) return;
+                idevice::RingtoneBuildOptions opts{};
+                opts.start_sec = 0.0; opts.duration_sec = 30.0; opts.fade_in_sec = 0.5; opts.fade_out_sec = 1.0;
+                opts.title = "CiderBusCustom";
+                idevice::RingtoneBuildResult res{};
+                idevice_status_t st = idevice::RingtoneMaker::create_and_push(sess, src, opts, res);
+                post_progress(st == IDEVICE_OK ? 100 : 0, st == IDEVICE_OK ? "Ringtone synced" : "Failed");
+                post_log("Ringtone Maker (" + std::to_string(res.output_bytes) + " B .m4r, trimmed=" +
+                         (res.pcm_trimmed ? "PCM+Fade" : "Container") + ") -> " + idevice_status_str(st));
+            });
+            return 0;
+        }
+        case IDC_BTN_REV_TETHER: {
+            if (g_app.tether && g_app.tether->status().reverse_bridge_up) {
+                auto st = g_app.tether->status();
+                g_app.tether->stop();
+                g_app.tether.reset();
+                SetDlgItemTextA(hwnd, IDC_BTN_REV_TETHER, "Reverse Tether");
+                append_log("Stopped Reverse-Tether Bridge (served " + std::to_string(st.connections_served) +
+                           " conn(s), TX=" + std::to_string(st.bytes_tx) + " B, RX=" + std::to_string(st.bytes_rx) + " B).");
+                return 0;
+            }
+            const auto* dev = get_selected_device();
+            if (!dev || dev->mode != IDEVICE_MODE_NORMAL) { append_log("Select a Normal-mode device for Reverse Tethering."); return 0; }
+            auto sess = g_app.ctx->open_mux(dev->device_id);
+            if (!sess) return 0;
+            auto tb = std::make_unique<idevice::TetherBridge>(sess);
+            if (tb->start_reverse_bridge(0, 8080)) {
+                auto st = tb->status();
+                g_app.tether = std::move(tb);
+                SetDlgItemTextA(hwnd, IDC_BTN_REV_TETHER, "Stop Tether");
+                append_log("Reverse-Tethering Proxy Bridge active on 127.0.0.1:" + std::to_string(st.bridge_local_port) +
+                           " -> USB device:8080 (" + st.interface_hint + ")");
+            }
+            return 0;
+        }
+        case IDC_BTN_SELF_UPDATE: {
+            run_async_task("Check CiderBus Updates", []() {
+                auto u = idevice::SelfUpdater::check_github_updates(idevice::SelfUpdater::kCurrentVersion, false);
+                post_progress(100, "Update check complete");
+                post_log("CiderBus Self-Updater: current=v" + u.current_version + " | latest=" + u.latest_version +
+                         " (" + (u.update_available ? "UPDATE AVAILABLE" : "Up to date") + ") -> " + u.release_url);
+            });
+            return 0;
+        }
+        case IDC_BTN_VAULT_SMS: {
+            char tmp[MAX_PATH] = {};
+            GetTempPathA(MAX_PATH, tmp);
+            std::string bkp_dir = std::string(tmp) + "CiderBusBackups\\00008110-001A2B3C4D5E6F7A";
+            std::string dst = browse_file_dialog(true, "SMS HTML Archive (*.html)\0*.html\0CSV (*.csv)\0*.csv\0", "ciderbus_sms_export.html");
+            if (dst.empty()) return 0;
+            idevice::BackupArtifacts art{};
+            idevice_status_t st = idevice::BackupVault::extract_artifacts(bkp_dir, "ciderbus", art);
+            if (st != IDEVICE_OK) {
+                append_log("No local backup found at " + bkp_dir + " — run 'Backup Device Now' on Tab 4 first.");
+                return 0;
+            }
+            bool is_csv = (dst.size() > 4 && dst.substr(dst.size() - 4) == ".csv");
+            std::string body = is_csv ? idevice::BackupVault::sms_to_csv(art.messages)
+                                      : idevice::BackupVault::sms_to_html(art.messages);
+            std::vector<uint8_t> bytes(body.begin(), body.end());
+            write_file_bytes(dst, bytes);
+            append_log("BackupVault extracted " + std::to_string(art.messages.size()) + " SMS/iMessage(s), " +
+                       std::to_string(art.calls.size()) + " call(s), " + std::to_string(art.bookmarks.size()) +
+                       " Safari bookmark(s) -> " + dst);
+            return 0;
+        }
+        case IDC_BTN_VAULT_ENCRYPT: {
+            char tmp[MAX_PATH] = {};
+            GetTempPathA(MAX_PATH, tmp);
+            std::string bkp_dir = std::string(tmp) + "CiderBusBackups\\00008110-001A2B3C4D5E6F7A";
+            idevice_status_t st = idevice::BackupVault::encrypt_backup_directory(bkp_dir, "ciderbus");
+            append_log("BackupVault PBKDF2-HMAC-SHA256 + AES-256-CTR encrypt (" + bkp_dir + ") -> " + idevice_status_str(st));
+            return 0;
+        }
+        case IDC_BTN_AUTO_BKP: {
+            if (g_app.auto_backup && g_app.auto_backup->is_running()) {
+                g_app.auto_backup->stop();
+                g_app.auto_backup.reset();
+                SetDlgItemTextA(hwnd, IDC_BTN_AUTO_BKP, "Auto-Backup Watch");
+                append_log("Stopped Scheduled Auto-Backup Scheduler.");
+                return 0;
+            }
+            char tmp[MAX_PATH] = {};
+            GetTempPathA(MAX_PATH, tmp);
+            idevice::AutoBackupConfig cfg{};
+            cfg.backup_root_dir   = std::string(tmp) + "CiderBusAutoBackups";
+            cfg.interval_sec      = 1800;
+            cfg.keep_last_n       = 5;
+            cfg.include_wifi_mdns = true;
+            auto sched = std::make_unique<idevice::AutoBackupScheduler>(g_app.ctx, cfg);
+            sched->start([](const std::string& udid, idevice_status_t st, const idevice::BackupSummary& sum) {
+                post_log("[AUTO-BACKUP] " + udid + ": " + std::to_string(sum.file_count) +
+                         " files -> " + idevice_status_str(st));
+            });
+            g_app.auto_backup = std::move(sched);
+            SetDlgItemTextA(hwnd, IDC_BTN_AUTO_BKP, "Stop Auto-Backup");
+            append_log("Started Auto-Backup Scheduler (USB + Wi-Fi mDNS, keep last 5 snapshots).");
+            return 0;
+        }
+        case IDC_BTN_MIGRATE_DEV: {
+            const auto* dev = get_selected_device();
+            if (!dev || dev->mode != IDEVICE_MODE_NORMAL) { append_log("Select a Normal-mode source device to migrate."); return 0; }
+            uint32_t src_id = dev->device_id;
+            uint32_t dst_id = src_id;
+            for (const auto& d : g_app.devices) {
+                if (d.mode == IDEVICE_MODE_NORMAL && d.device_id != src_id) { dst_id = d.device_id; break; }
+            }
+            auto ctx = g_app.ctx;
+            char tmp[MAX_PATH] = {};
+            GetTempPathA(MAX_PATH, tmp);
+            std::string stage = std::string(tmp) + "CiderBusMigration";
+            run_async_task("Device-to-Device Migration", [ctx, src_id, dst_id, stage]() {
+                idevice::MigrationOptions opts{};
+                opts.staging_dir = stage;
+                idevice::MigrationSummary sum{};
+                idevice_status_t st = idevice::DeviceMigrationEngine::migrate_device(
+                    ctx, src_id, dst_id, opts, sum, [](int pct, const std::string& stage_msg) {
+                        post_progress(pct, stage_msg);
+                    });
+                post_log("Migration [" + std::to_string(src_id) + " -> " + std::to_string(dst_id) + "]: " +
+                         std::to_string(sum.tracks_copied) + " tracks, " + std::to_string(sum.ringtones_copied) +
+                         " ringtones, " + std::to_string(sum.photos_copied) + " photos, " +
+                         std::to_string(sum.backup_files) + " backup files (" + idevice_status_str(st) + ")");
+            });
+            return 0;
+        }
+        case IDC_BTN_FLEET_AUDIT:
+        case IDC_BTN_FLEET_SHOTS:
+        case IDC_BTN_FLEET_CRASHES: {
+            std::vector<uint32_t> ids;
+            for (const auto& d : g_app.devices) {
+                if (d.mode == IDEVICE_MODE_NORMAL) ids.push_back(d.device_id);
+            }
+            if (ids.empty()) { append_log("No Normal-mode devices connected for Batch Fleet op."); return 0; }
+            auto ctx = g_app.ctx;
+            char tmp[MAX_PATH] = {};
+            GetTempPathA(MAX_PATH, tmp);
+            std::string out_dir = std::string(tmp) + "CiderBusFleet";
+            idevice::FleetOpKind op = (id == IDC_BTN_FLEET_AUDIT) ? idevice::FleetOpKind::BatteryAudit
+                : ((id == IDC_BTN_FLEET_SHOTS) ? idevice::FleetOpKind::CaptureScreenshot : idevice::FleetOpKind::ExportCrashZip);
+            run_async_task("Batch Fleet Op", [ctx, ids, op, out_dir]() {
+                auto res = idevice::FleetManager::run_batch(ctx, ids, op, "", out_dir);
+                post_progress(100, "Batch fleet complete");
+                post_log("=== Batch Fleet (" + std::to_string(res.size()) + " device(s)) ===");
+                for (const auto& r : res) {
+                    post_log("  Device #" + std::to_string(r.device_id) + " [" + idevice_status_str(r.status) + "] " + r.detail);
+                }
+            });
+            return 0;
+        }
+        case IDC_BTN_SAVE_SHSH2: {
+            const auto* dev = get_selected_device();
+            if (!dev) { append_log("Select a device to save SHSH2 blob."); return 0; }
+            char tmp[MAX_PATH] = {};
+            GetTempPathA(MAX_PATH, tmp);
+            std::string out_dir = std::string(tmp) + "CiderBusSHSH2";
+            auto ctx = g_app.ctx;
+            uint32_t dev_id = dev->device_id;
+            run_async_task("Save SHSH2 Blob", [ctx, dev_id, out_dir]() {
+                idevice::Shsh2BlobResult res{};
+                idevice_status_t st = idevice::FirmwareCatalogClient::save_shsh2_blob(ctx, dev_id, out_dir, res);
+                post_progress(st == IDEVICE_OK ? 100 : 0, "SHSH2 saved");
+                post_log("Saved SHSH2 (" + res.product_type + " iOS " + res.ios_version + " / ECID " + res.ecid_hex +
+                         ") -> " + res.saved_path + " (" + idevice_status_str(st) + ")");
+            });
+            return 0;
+        }
+        case IDC_BTN_IPSW_CATALOG: {
+            auto entries = idevice::FirmwareCatalogClient::lookup_signed_firmwares("iPhone15,2");
+            append_log("=== IPSW Firmware Catalog (iPhone15,2) ===");
+            for (const auto& e : entries) {
+                append_log("  iOS " + e.version + " (" + e.build_id + ") [" + (e.signed_by_apple ? "SIGNED" : "UNSIGNED") + "] " + e.url);
+            }
+            return 0;
+        }
+        case IDC_BTN_IPSW_VERIFY: {
+            std::string p = browse_file_dialog(false, "Apple IPSW (*.ipsw)\0*.ipsw\0All Files (*.*)\0*.*\0");
+            if (p.empty()) return 0;
+            std::string hex;
+            idevice_status_t st = idevice::sha256_file_hex(p, hex);
+            append_log(st == IDEVICE_OK ? ("SHA-256 (" + p + ") = " + hex) : "Failed to hash file.");
+            return 0;
+        }
         case IDC_BTN_CLEAR_LOG:
             SetDlgItemTextA(hwnd, IDC_EDIT_LOG, "");
             return 0;
@@ -2546,6 +2953,13 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DESTROY:
         g_app.shutting_down.store(true);
         stop_syslog_stream();
+        if (g_app.mirror) g_app.mirror->stop();
+        if (g_app.auto_backup) g_app.auto_backup->stop();
+        if (g_app.tether) g_app.tether->stop();
+        if (g_app.webdav) {
+            idevice::AfcWebDavServer::unmount_drive_letter('I');
+            g_app.webdav->stop();
+        }
         if (g_app.worker_thread.joinable()) g_app.worker_thread.join();
         if (g_app.hotplug) g_app.hotplug->stop();
         stop_all_proxies();
@@ -2598,7 +3012,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR lpCmdLine, int nCmdShow) {
 
     HWND hwnd = CreateWindowExA(
         0, "CiderBusMainWnd",
-        "CiderBus v1.4.0 - Apple Mobile Device Driver & iTunes Parity Control Center",
+        "CiderBus v1.5.0 - Apple Mobile Device Driver, iTunes Parity & Pro Tools",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
         CW_USEDEFAULT, CW_USEDEFAULT, 848, 720,
         nullptr, nullptr, hInst, nullptr);
