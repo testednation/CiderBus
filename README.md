@@ -209,3 +209,5 @@ ISCC_CMD="wine /path/to/is622/ISCC.exe" \
 ## Clean-Room & License
 
 CiderBus is an independent clean-room open-source implementation licensed under the **MIT License** ([`installer/LICENSE.txt`](installer/LICENSE.txt)). *Apple, iPhone, iPad, iPod, and iTunes are trademarks of Apple Inc.; CiderBus is not affiliated with or endorsed by Apple Inc.*
+
+**Mirrors:** [GitHub](https://github.com/testednation/CiderBus) · [GitLab](https://gitlab.com/ibay770/ciderbus) · [GitFlic](https://gitflic.ru/project/ibay770/ciderbus)
