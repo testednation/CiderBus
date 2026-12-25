@@ -128,12 +128,16 @@ int main() {
         IEnumIDList* afc_enum = nullptr;
         assert(SUCCEEDED(dev_folder->EnumObjects(nullptr, SHCONTF_FOLDERS | SHCONTF_NONFOLDERS, &afc_enum)));
         LPITEMIDLIST downloads_pidl = nullptr;
+        bool found_music = false;
+        bool found_ringtones = false;
         int afc_root_count = 0;
         while (afc_enum->Next(1, &item, &fetched) == S_OK && fetched == 1) {
             ++afc_root_count;
             STRRET sr{};
             assert(SUCCEEDED(dev_folder->GetDisplayNameOf(item, SHGDN_NORMAL, &sr)));
             std::string name = strret_to_utf8(sr);
+            if (name == "Music & Media") found_music = true;
+            if (name == "Ringtones")     found_ringtones = true;
             if (name == "Downloads") {
                 downloads_pidl = item;
             } else {
@@ -141,7 +145,8 @@ int main() {
             }
         }
         afc_enum->Release();
-        assert(afc_root_count >= 4);
+        assert(afc_root_count >= 6);
+        assert(found_music && found_ringtones);
         assert(downloads_pidl != nullptr);
 
         /* 4. BindToObject into /Downloads -> verify CiderBus_Welcome.txt + IDataObject + IDropTarget */

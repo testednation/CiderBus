@@ -1,14 +1,20 @@
 /**
  * @file ciderbus_gui.cpp
- * @brief Native Win32 Tabbed GUI & System Tray Control Center for CiderBus v1.2.0.
+ * @brief Native Win32 Tabbed GUI & System Tray Control Center for CiderBus v1.4.0.
  *
  * Compatible with Windows XP SP3 (NT 5.1 x86 / NT 5.2 x64) through Windows 11.
  * Features:
- *   - Tab 0: Devices, Lockdown Info, Pair/Unpair, Enter/Exit Recovery & Explorer Shell Namespace
+ *   - Auto-Detect on USB plug-in (WM_DEVICECHANGE + HotplugMonitor) -> Native Tray
+ *     Balloon/Toast Notification + Auto-Open Windows Explorer into CiderBus Shell
+ *   - Iconic iTunes-style Owner-Drawn GDI Storage Capacity Bar
+ *   - Tab 0: Devices, Lockdown Info, Pair/Unpair, Driver Wizard, Wi-Fi Scan & Explorer Shell
  *   - Tab 1: USBMux Daemon, Wireshark PCAP, Windows SCM Service & Multi-Port Proxy Manager
  *   - Tab 2: Interactive AFC File Browser (ls, navigate, pull, push, mkdir, delete, storage info)
- *   - Tab 3: Live iOS Syslog Streamer, Diagnostics/Battery/Power & Installed Apps JSON/CSV Export
- *   - Tab 4: Recovery (iBoot) & DFU (SecureROM) Tools with live Win32 progress bar
+ *   - Tab 3: Live iOS Syslog Streamer, Diagnostics/Battery/Power, Apps Export & IPA Sideloading
+ *   - Tab 4: MobileBackup2, Live Screenshot, Crash Logs ZIP, Dev Disk Image, Processes, Profiles & GPS
+ *   - Tab 5: iTunes Sync & Restore (Music/Videos, Ringtones, Books, Camera Roll, Contacts/Calendars/Notes,
+ *            Device Rename, Wi-Fi Sync, Encrypted Backups, Check Update & IPSW Update/Restore)
+ *   - Tab 6: Recovery (iBoot) & DFU (SecureROM) Tools with live Win32 progress bar
  */
 
 #ifndef _WIN32
@@ -19,8 +25,10 @@
 #include <windows.h>
 #include <commctrl.h>
 #include <commdlg.h>
+#include <dbt.h>
 #include <shellapi.h>
 
+#include <algorithm>
 #include <atomic>
 #include <cstring>
 #include <fstream>
@@ -45,7 +53,10 @@
 #include "../protocol/diagnostics.hpp"
 #include "../protocol/house_arrest.hpp"
 #include "../protocol/install_proxy.hpp"
+#include "../protocol/ipsw_restore.hpp"
+#include "../protocol/itunes_admin.hpp"
 #include "../protocol/lockdown.hpp"
+#include "../protocol/media_sync.hpp"
 #include "../protocol/mobilebackup2.hpp"
 #include "../protocol/pcap_writer.hpp"
 #include "../protocol/profiles_and_gps.hpp"
@@ -56,16 +67,22 @@
 #include "../transport/mock_transport.hpp"
 #include "../transport/win_ioctl_transport.hpp"
 
+#ifndef NIN_BALLOONUSERCLICK
+#define NIN_BALLOONUSERCLICK (WM_USER + 5)
+#endif
+
 namespace {
 
-constexpr int  IDI_CIDERBUS    = 101;
-constexpr int  kNumTabs        = 6;
-constexpr UINT WM_APP_TRAY     = WM_APP + 1;
-constexpr UINT WM_APP_HOTPLUG  = WM_APP + 2;
-constexpr UINT WM_APP_LOG      = WM_APP + 3;
-constexpr UINT WM_APP_PROGRESS = WM_APP + 4;
-constexpr UINT WM_APP_BUSY     = WM_APP + 5;
-constexpr UINT WM_APP_AFC_LIST = WM_APP + 6;
+constexpr int  IDI_CIDERBUS        = 101;
+constexpr int  kNumTabs            = 7;
+constexpr UINT WM_APP_TRAY         = WM_APP + 1;
+constexpr UINT WM_APP_HOTPLUG      = WM_APP + 2;
+constexpr UINT WM_APP_LOG          = WM_APP + 3;
+constexpr UINT WM_APP_PROGRESS     = WM_APP + 4;
+constexpr UINT WM_APP_BUSY         = WM_APP + 5;
+constexpr UINT WM_APP_AFC_LIST     = WM_APP + 6;
+constexpr UINT WM_APP_NOTIFY_READY = WM_APP + 7;
+constexpr UINT WM_APP_STORAGE_UPD  = WM_APP + 8;
 
 enum ControlId : int {
     /* Shared top toolbar & device list */
@@ -76,6 +93,10 @@ enum ControlId : int {
     IDC_LIST_DEVICES       = 105,
     IDC_TAB_MAIN           = 106,
     IDC_CHK_DARK           = 107,
+    IDC_CHK_AUTO_NOTIFY    = 108,
+    IDC_CHK_AUTO_EXPLORER  = 109,
+    IDC_BTN_SIM_PLUGIN     = 110,
+    IDC_STORAGE_BAR        = 111,
 
     /* Tab 0: Devices & Shell */
     IDC_T0_GRP_LOCK        = 200,
@@ -166,7 +187,34 @@ enum ControlId : int {
     IDC_BTN_GPS_SET        = 662,
     IDC_BTN_GPS_CLEAR      = 663,
 
-    /* Tab 5: Recovery & DFU */
+    /* Tab 5: iTunes Sync & Restore (v1.4.0) */
+    IDC_T6_GRP_MEDIA       = 900,
+    IDC_BTN_SYNC_MEDIA     = 901,
+    IDC_BTN_SYNC_RINGTONE  = 902,
+    IDC_BTN_SYNC_BOOK      = 903,
+    IDC_BTN_IMPORT_PHOTOS  = 904,
+    IDC_BTN_LIST_MEDIA     = 905,
+    IDC_BTN_EXP_CONTACTS   = 906,
+    IDC_BTN_EXP_CALENDARS  = 907,
+    IDC_BTN_EXP_NOTES      = 908,
+    IDC_BTN_NEW_PLAYLIST   = 909,
+    IDC_BTN_STORAGE_INFO   = 910,
+    IDC_T6_GRP_ADMIN       = 911,
+    IDC_T6_LBL_NAME        = 912,
+    IDC_EDIT_DEV_NAME      = 913,
+    IDC_BTN_RENAME_DEV     = 914,
+    IDC_BTN_WIFI_TOGGLE    = 915,
+    IDC_BTN_BKP_ENCRYPT    = 916,
+    IDC_BTN_ACTIVATE_DEV   = 917,
+    IDC_T6_LBL_IPSW        = 918,
+    IDC_EDIT_IPSW_PATH     = 919,
+    IDC_BTN_BROWSE_IPSW    = 920,
+    IDC_BTN_INSPECT_IPSW   = 921,
+    IDC_BTN_CHECK_UPDATE   = 922,
+    IDC_BTN_RESTORE_IPSW   = 923,
+    IDC_T6_LBL_TIP         = 924,
+
+    /* Tab 6: Recovery & DFU */
     IDC_T4_GRP_REC         = 600,
     IDC_T4_LBL_CMD         = 601,
     IDC_EDIT_REC_CMD       = 602,
@@ -224,6 +272,11 @@ struct AppState {
     bool tray_added = false;
 
     bool use_mock = false;
+    bool start_in_tray = false;
+    bool auto_notify = true;
+    bool auto_open_explorer = true;
+    bool wifi_sync_state = true;
+    bool backup_encrypt_state = false;
     int  initial_tab = 0;
     int  current_tab = 0;
     std::vector<int> tab_controls[kNumTabs];
@@ -234,13 +287,20 @@ struct AppState {
     std::vector<ProxyRule> proxies;
 
     std::vector<idevice::DeviceDescriptor> devices;
+    std::vector<uint32_t> known_device_ids;
     std::vector<AfcListItem> afc_items;
+    idevice::StorageUsageBreakdown storage_usage{};
+    bool has_storage_usage = false;
 
     std::mutex ui_mu;
     std::vector<std::string> pending_logs;
     std::string pending_status;
     std::vector<AfcListItem> pending_afc_items;
     std::string pending_afc_path;
+    std::string pending_notify_title;
+    std::string pending_notify_body;
+    bool        pending_notify_open_explorer = false;
+    idevice::StorageUsageBreakdown pending_storage{};
 
     std::atomic<bool> worker_busy{false};
     std::atomic<bool> shutting_down{false};
@@ -362,6 +422,10 @@ void refresh_device_list(bool verbose = true) {
     int prev_sel = static_cast<int>(SendMessageA(hList, LB_GETCURSEL, 0, 0));
 
     g_app.devices = g_app.ctx->enumerate();
+    std::sort(g_app.devices.begin(), g_app.devices.end(),
+              [](const idevice::DeviceDescriptor& a, const idevice::DeviceDescriptor& b) {
+                  return a.device_id < b.device_id;
+              });
     SendMessageA(hList, LB_RESETCONTENT, 0, 0);
 
     for (const auto& d : g_app.devices) {
@@ -413,6 +477,199 @@ void stop_all_proxies() {
     refresh_proxy_list();
 }
 
+bool load_pref_bool(const char* name, bool default_val) {
+    HKEY hk = nullptr;
+    if (RegOpenKeyExA(HKEY_CURRENT_USER, CIDERBUS_SHELL_REG_KEY, 0, KEY_READ, &hk) != ERROR_SUCCESS) {
+        return default_val;
+    }
+    DWORD val = default_val ? 1u : 0u;
+    DWORD sz = sizeof(val);
+    DWORD type = 0;
+    if (RegQueryValueExA(hk, name, nullptr, &type, reinterpret_cast<BYTE*>(&val), &sz) != ERROR_SUCCESS ||
+        type != REG_DWORD) {
+        RegCloseKey(hk);
+        return default_val;
+    }
+    RegCloseKey(hk);
+    return val != 0;
+}
+
+void save_pref_bool(const char* name, bool val) {
+    HKEY hk = nullptr;
+    if (RegCreateKeyExA(HKEY_CURRENT_USER, CIDERBUS_SHELL_REG_KEY, 0, nullptr, 0,
+                        KEY_WRITE, nullptr, &hk, nullptr) == ERROR_SUCCESS) {
+        DWORD v = val ? 1u : 0u;
+        RegSetValueExA(hk, name, 0, REG_DWORD, reinterpret_cast<const BYTE*>(&v), sizeof(v));
+        RegCloseKey(hk);
+    }
+}
+
+void show_tray_notification(const std::string& title, const std::string& body) {
+    if (!g_app.tray_added || !g_app.hwnd) return;
+    NOTIFYICONDATAA nid = g_app.nid;
+    nid.uFlags      = NIF_INFO;
+    nid.dwInfoFlags = NIIF_INFO;
+    nid.uTimeout    = 5000;
+    std::memset(nid.szInfoTitle, 0, sizeof(nid.szInfoTitle));
+    std::memset(nid.szInfo, 0, sizeof(nid.szInfo));
+    std::strncpy(nid.szInfoTitle, title.c_str(), sizeof(nid.szInfoTitle) - 1);
+    std::strncpy(nid.szInfo, body.c_str(), sizeof(nid.szInfo) - 1);
+    Shell_NotifyIconA(NIM_MODIFY, &nid);
+}
+
+std::string format_gb(uint64_t bytes) {
+    std::ostringstream os;
+    double gb = static_cast<double>(bytes) / (1024.0 * 1024.0 * 1024.0);
+    os << std::fixed << std::setprecision(1) << gb << " GB";
+    return os.str();
+}
+
+void draw_storage_bar(const DRAWITEMSTRUCT* dis) {
+    if (!dis || !dis->hDC) return;
+    HDC hdc = dis->hDC;
+    RECT rc = dis->rcItem;
+
+    HBRUSH bg = g_app.dark_mode ? g_app.dark_bg_brush : GetSysColorBrush(COLOR_BTNFACE);
+    FillRect(hdc, &rc, bg);
+
+    RECT bar = rc;
+    bar.top    += 2;
+    bar.bottom  = rc.top + 18;
+    bar.left   += 2;
+    bar.right  -= 2;
+
+    const int bw = std::max(1, static_cast<int>(bar.right - bar.left));
+    HBRUSH frame_br = CreateSolidBrush(g_app.dark_mode ? RGB(85, 92, 108) : RGB(150, 155, 165));
+    HBRUSH free_br  = CreateSolidBrush(g_app.dark_mode ? RGB(52, 58, 70) : RGB(228, 231, 236));
+    FillRect(hdc, &bar, free_br);
+
+    std::string legend;
+    if (g_app.has_storage_usage && g_app.storage_usage.total_bytes > 0) {
+        const auto& u = g_app.storage_usage;
+        const double tot = static_cast<double>(u.total_bytes);
+        struct Seg { uint64_t bytes; COLORREF col; };
+        const Seg segs[5] = {
+            {u.audio_bytes, RGB(59, 130, 246)},  /* Blue: Audio */
+            {u.photo_bytes, RGB(245, 158, 11)},  /* Amber/Orange: Photos */
+            {u.apps_bytes,  RGB(139, 92, 246)},  /* Purple: Apps */
+            {u.books_bytes, RGB(236, 72, 153)},  /* Rose: Books */
+            {u.other_bytes, RGB(107, 114, 128)}  /* Slate: System/Other */
+        };
+        int cur_x = bar.left + 1;
+        for (const auto& s : segs) {
+            if (s.bytes == 0) continue;
+            int sw = std::max(3, static_cast<int>((static_cast<double>(s.bytes) / tot) * (bw - 2)));
+            if (cur_x + sw > bar.right - 1) sw = (bar.right - 1) - cur_x;
+            if (sw <= 0) break;
+            RECT sr{cur_x, bar.top + 1, cur_x + sw, bar.bottom - 1};
+            HBRUSH sb = CreateSolidBrush(s.col);
+            FillRect(hdc, &sr, sb);
+            DeleteObject(sb);
+            cur_x += sw;
+        }
+        legend = "Capacity (" + format_gb(u.total_bytes) + "):  "
+                 "Audio " + format_gb(u.audio_bytes) + "  |  "
+                 "Photos " + format_gb(u.photo_bytes) + "  |  "
+                 "Apps " + format_gb(u.apps_bytes) + "  |  "
+                 "Books " + format_gb(u.books_bytes) + "  |  "
+                 "Other " + format_gb(u.other_bytes) + "  |  "
+                 "Free " + format_gb(u.free_bytes);
+    } else {
+        legend = "Capacity: Connect an Apple iOS device (or enable Mock Demo) to inspect iTunes storage usage breakdown.";
+    }
+
+    FrameRect(hdc, &bar, frame_br);
+    DeleteObject(frame_br);
+    DeleteObject(free_br);
+
+    RECT txt = rc;
+    txt.top  = bar.bottom + 2;
+    txt.left += 4;
+    HGDIOBJ old_f = SelectObject(hdc, g_app.ui_font);
+    SetBkMode(hdc, TRANSPARENT);
+    SetTextColor(hdc, g_app.dark_mode ? RGB(224, 228, 236) : RGB(40, 44, 52));
+    DrawTextA(hdc, legend.c_str(), -1, &txt, DT_LEFT | DT_SINGLELINE | DT_END_ELLIPSIS);
+    SelectObject(hdc, old_f);
+}
+
+void refresh_storage_bar_async() {
+    const auto* dev = get_selected_device();
+    if (!dev || dev->mode != IDEVICE_MODE_NORMAL || !g_app.ctx) return;
+    auto ctx = g_app.ctx;
+    uint32_t dev_id = dev->device_id;
+    std::thread([ctx, dev_id]() {
+        auto sess = ctx->open_mux(dev_id);
+        if (!sess) return;
+        auto media = idevice::MediaSyncClient::connect(sess, 4000);
+        if (!media) return;
+        idevice::StorageUsageBreakdown u{};
+        if (media->get_storage_breakdown(u, 4000) == IDEVICE_OK && !g_app.shutting_down.load()) {
+            {
+                std::lock_guard<std::mutex> lk(g_app.ui_mu);
+                g_app.pending_storage = u;
+            }
+            if (g_app.hwnd) PostMessageA(g_app.hwnd, WM_APP_STORAGE_UPD, 0, 0);
+        }
+    }).detach();
+}
+
+void handle_device_arrival_async(uint32_t dev_id, bool trigger_explorer) {
+    if (!g_app.ctx) return;
+    auto ctx = g_app.ctx;
+    std::thread([ctx, dev_id, trigger_explorer]() {
+        std::string title = "CiderBus: Apple Device Connected";
+        std::string body  = "Device #" + std::to_string(dev_id) + " detected on USB.";
+        idevice::StorageUsageBreakdown usage{};
+        bool got_usage = false;
+
+        if (auto sess = ctx->open_mux(dev_id)) {
+            std::string dev_name = "Apple iDevice";
+            std::string model    = "iOS Device";
+            std::string ios_ver;
+            if (auto ld = idevice::LockdownClient::connect(sess, 4000)) {
+                idevice::LockdownDeviceInfo di{};
+                if (ld->get_device_info(di, 4000) == IDEVICE_OK) {
+                    if (!di.device_name.empty()) dev_name = di.device_name;
+                    if (!di.product_type.empty()) model = di.product_type;
+                    ios_ver = di.product_version;
+                }
+            }
+            int batt_pct = -1;
+            if (auto diag = idevice::DiagnosticsClient::connect(sess, 3000)) {
+                idevice::BatteryInfo bi{};
+                if (diag->get_battery_diagnostics(bi, 3000) == IDEVICE_OK) {
+                    batt_pct = bi.current_capacity;
+                }
+            }
+            if (auto media = idevice::MediaSyncClient::connect(sess, 4000)) {
+                if (media->get_storage_breakdown(usage, 4000) == IDEVICE_OK) {
+                    got_usage = true;
+                }
+            }
+            title = "CiderBus: " + dev_name + " Connected";
+            std::ostringstream os;
+            os << model;
+            if (!ios_ver.empty()) os << " | iOS " << ios_ver;
+            if (batt_pct >= 0)    os << " | Battery " << batt_pct << "%";
+            os << " (Click to open in Windows Explorer)";
+            body = os.str();
+        }
+
+        if (g_app.shutting_down.load()) return;
+        {
+            std::lock_guard<std::mutex> lk(g_app.ui_mu);
+            g_app.pending_notify_title         = title;
+            g_app.pending_notify_body          = body;
+            g_app.pending_notify_open_explorer = trigger_explorer;
+            if (got_usage) g_app.pending_storage = usage;
+        }
+        if (g_app.hwnd) {
+            if (got_usage) PostMessageA(g_app.hwnd, WM_APP_STORAGE_UPD, 0, 0);
+            PostMessageA(g_app.hwnd, WM_APP_NOTIFY_READY, 0, 0);
+        }
+    }).detach();
+}
+
 void restart_hotplug(bool enabled) {
     if (g_app.hotplug) {
         g_app.hotplug->stop();
@@ -421,11 +678,11 @@ void restart_hotplug(bool enabled) {
     if (enabled && g_app.ctx) {
         g_app.hotplug = std::make_unique<idevice::HotplugMonitor>(g_app.ctx);
         g_app.hotplug->start(
-            [](const idevice::DeviceDescriptor&) {
-                if (g_app.hwnd) PostMessageA(g_app.hwnd, WM_APP_HOTPLUG, 1, 0);
+            [](const idevice::DeviceDescriptor& d) {
+                if (g_app.hwnd) PostMessageA(g_app.hwnd, WM_APP_HOTPLUG, 1, static_cast<LPARAM>(d.device_id));
             },
-            [](uint32_t) {
-                if (g_app.hwnd) PostMessageA(g_app.hwnd, WM_APP_HOTPLUG, 0, 0);
+            [](uint32_t dev_id) {
+                if (g_app.hwnd) PostMessageA(g_app.hwnd, WM_APP_HOTPLUG, 0, static_cast<LPARAM>(dev_id));
             },
             400);
     }
@@ -440,6 +697,10 @@ void switch_transport(bool mock_mode) {
     g_app.use_mock = mock_mode;
     g_app.ctx = create_context(mock_mode);
     refresh_device_list();
+
+    g_app.known_device_ids.clear();
+    for (const auto& d : g_app.devices) g_app.known_device_ids.push_back(d.device_id);
+    refresh_storage_bar_async();
 
     bool hp = (IsDlgButtonChecked(g_app.hwnd, IDC_CHK_HOTPLUG) == BST_CHECKED);
     restart_hotplug(hp);
@@ -764,6 +1025,8 @@ void create_ui(HWND hwnd) {
     g_app.hwnd = hwnd;
     g_app.dark_bg_brush   = CreateSolidBrush(RGB(30, 34, 42));
     g_app.dark_edit_brush = CreateSolidBrush(RGB(43, 48, 59));
+    g_app.auto_notify        = load_pref_bool("AutoNotify", true);
+    g_app.auto_open_explorer = load_pref_bool("AutoOpenExplorer", true);
 
     g_app.ui_font = CreateFontA(
         -12, 0, 0, 0, FW_NORMAL, FALSE, FALSE, FALSE,
@@ -776,25 +1039,29 @@ void create_ui(HWND hwnd) {
         DEFAULT_QUALITY, FIXED_PITCH | FF_MODERN, "Courier New");
 
     /* Top Toolbar */
-    add_ctrl("BUTTON", "Use Mock Simulator (Demo Mode)", BS_AUTOCHECKBOX, 14,  10, 218, 22, IDC_CHK_MOCK);
-    add_ctrl("BUTTON", "Auto-Hotplug Watch",             BS_AUTOCHECKBOX, 238, 10, 148, 22, IDC_CHK_HOTPLUG);
-    add_ctrl("BUTTON", "Dark Mode",                      BS_AUTOCHECKBOX, 394, 10, 96,  22, IDC_CHK_DARK);
-    add_ctrl("BUTTON", "Refresh Devices",                BS_PUSHBUTTON,   562, 7,  126, 26, IDC_BTN_REFRESH);
-    add_ctrl("BUTTON", "Minimize to Tray",               BS_PUSHBUTTON,   696, 7,  124, 26, IDC_BTN_MIN_TRAY);
+    add_ctrl("BUTTON", "Mock Demo",          BS_AUTOCHECKBOX, 14,  10, 88,  22, IDC_CHK_MOCK);
+    add_ctrl("BUTTON", "Auto-Detect",        BS_AUTOCHECKBOX, 106, 10, 92,  22, IDC_CHK_HOTPLUG);
+    add_ctrl("BUTTON", "Notify",             BS_AUTOCHECKBOX, 202, 10, 62,  22, IDC_CHK_AUTO_NOTIFY);
+    add_ctrl("BUTTON", "Auto-Open Explorer", BS_AUTOCHECKBOX, 268, 10, 134, 22, IDC_CHK_AUTO_EXPLORER);
+    add_ctrl("BUTTON", "Dark Mode",          BS_AUTOCHECKBOX, 406, 10, 84,  22, IDC_CHK_DARK);
+    add_ctrl("BUTTON", "Simulate Plug-in",   BS_PUSHBUTTON,   498, 7,  112, 26, IDC_BTN_SIM_PLUGIN);
+    add_ctrl("BUTTON", "Refresh",            BS_PUSHBUTTON,   616, 7,  86,  26, IDC_BTN_REFRESH);
+    add_ctrl("BUTTON", "Minimize to Tray",   BS_PUSHBUTTON,   708, 7,  118, 26, IDC_BTN_MIN_TRAY);
 
     /* Shared Connected Devices List */
-    add_ctrl("BUTTON", "Connected Apple Mobile Devices (Normal / Recovery / DFU)", BS_GROUPBOX, 12, 38, 808, 108, 0);
+    add_ctrl("BUTTON", "Connected Apple Mobile Devices (Normal / Recovery / DFU)", BS_GROUPBOX, 12, 38, 814, 104, 0);
     add_ctrl("LISTBOX", "", WS_BORDER | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
-             24, 58, 784, 78, IDC_LIST_DEVICES, g_app.mono_font);
+             24, 56, 790, 76, IDC_LIST_DEVICES, g_app.mono_font);
 
-    /* Win32 6-Tab Control */
-    HWND hTab = add_ctrl(WC_TABCONTROLA, "", TCS_TABS | WS_CLIPSIBLINGS, 12, 154, 808, 294, IDC_TAB_MAIN);
+    /* Win32 7-Tab Control (all 7 tabs fit cleanly on a single row) */
+    HWND hTab = add_ctrl(WC_TABCONTROLA, "", TCS_TABS | WS_CLIPSIBLINGS, 12, 150, 814, 296, IDC_TAB_MAIN);
     const char* kTabTitles[kNumTabs] = {
         "Devices && Shell",
         "Daemon && Proxy",
         "AFC Browser",
-        "Syslog, Diag && Apps",
-        "Backup, Media && Dev",
+        "Syslog && Apps",
+        "Backup && Dev",
+        "iTunes Sync",
         "Recovery && DFU"
     };
     for (int i = 0; i < kNumTabs; ++i) {
@@ -805,151 +1072,188 @@ void create_ui(HWND hwnd) {
     }
 
     /* ================= TAB 0: Devices, Pairing & Explorer Shell ================= */
-    add_ctrl("BUTTON", "Lockdown, TLS Pairing, Driver Coexistence && Wi-Fi Sync", BS_GROUPBOX, 24, 188, 784, 114, IDC_T0_GRP_LOCK, nullptr, 0);
-    add_ctrl("BUTTON", "Device Info (Lockdown)", BS_PUSHBUTTON, 38,  214, 174, 28, IDC_BTN_INFO,       nullptr, 0);
-    add_ctrl("BUTTON", "Copy UDID / ECID",       BS_PUSHBUTTON, 222, 214, 144, 28, IDC_BTN_COPY_ID,    nullptr, 0);
-    add_ctrl("BUTTON", "Pair (X.509/TLS)",       BS_PUSHBUTTON, 376, 214, 134, 28, IDC_BTN_PAIR,       nullptr, 0);
-    add_ctrl("BUTTON", "Unpair Device",          BS_PUSHBUTTON, 520, 214, 124, 28, IDC_BTN_UNPAIR,     nullptr, 0);
-    add_ctrl("BUTTON", "Driver Wizard",          BS_PUSHBUTTON, 654, 214, 138, 28, IDC_BTN_DRIVER_WIZ, nullptr, 0);
+    add_ctrl("BUTTON", "Lockdown, TLS Pairing, Driver Coexistence && Wi-Fi Sync", BS_GROUPBOX, 24, 186, 790, 114, IDC_T0_GRP_LOCK, nullptr, 0);
+    add_ctrl("BUTTON", "Device Info (Lockdown)", BS_PUSHBUTTON, 38,  212, 174, 28, IDC_BTN_INFO,       nullptr, 0);
+    add_ctrl("BUTTON", "Copy UDID / ECID",       BS_PUSHBUTTON, 222, 212, 144, 28, IDC_BTN_COPY_ID,    nullptr, 0);
+    add_ctrl("BUTTON", "Pair (X.509/TLS)",       BS_PUSHBUTTON, 376, 212, 134, 28, IDC_BTN_PAIR,       nullptr, 0);
+    add_ctrl("BUTTON", "Unpair Device",          BS_PUSHBUTTON, 520, 212, 124, 28, IDC_BTN_UNPAIR,     nullptr, 0);
+    add_ctrl("BUTTON", "Driver Wizard",          BS_PUSHBUTTON, 654, 212, 144, 28, IDC_BTN_DRIVER_WIZ, nullptr, 0);
 
-    add_ctrl("BUTTON", "Enter Recovery",         BS_PUSHBUTTON, 38,  254, 174, 28, IDC_BTN_ENTER_REC,  nullptr, 0);
-    add_ctrl("BUTTON", "Exit Recovery",          BS_PUSHBUTTON, 222, 254, 144, 28, IDC_BTN_EXIT_REC,   nullptr, 0);
-    add_ctrl("BUTTON", "Battery Health (Quick)", BS_PUSHBUTTON, 376, 254, 168, 28, IDC_BTN_QUICK_BAT,  nullptr, 0);
-    add_ctrl("BUTTON", "Wi-Fi Sync Scan (mDNS)", BS_PUSHBUTTON, 554, 254, 238, 28, IDC_BTN_WIFI_SCAN,  nullptr, 0);
+    add_ctrl("BUTTON", "Enter Recovery",         BS_PUSHBUTTON, 38,  252, 174, 28, IDC_BTN_ENTER_REC,  nullptr, 0);
+    add_ctrl("BUTTON", "Exit Recovery",          BS_PUSHBUTTON, 222, 252, 144, 28, IDC_BTN_EXIT_REC,   nullptr, 0);
+    add_ctrl("BUTTON", "Battery Health (Quick)", BS_PUSHBUTTON, 376, 252, 168, 28, IDC_BTN_QUICK_BAT,  nullptr, 0);
+    add_ctrl("BUTTON", "Wi-Fi Sync Scan (mDNS)", BS_PUSHBUTTON, 554, 252, 244, 28, IDC_BTN_WIFI_SCAN,  nullptr, 0);
 
-    add_ctrl("BUTTON", "Windows Explorer Shell Namespace Extension v2 (CiderBusShell.dll)", BS_GROUPBOX,
-             24, 312, 784, 122, IDC_T0_GRP_SHELL, nullptr, 0);
-    add_ctrl("STATIC", "Embed 'CiderBus Apple Devices' inside My Computer / This PC with Drag && Drop, DCIM Thumbnails, App Docs && Crash Logs.",
-             0, 38, 336, 756, 18, IDC_T0_LBL_SHELL1, nullptr, 0);
-    add_ctrl("BUTTON", "Register in Explorer",   BS_PUSHBUTTON,   38,  362, 160, 28, IDC_BTN_SHELL_REG,   nullptr, 0);
-    add_ctrl("BUTTON", "Unregister",             BS_PUSHBUTTON,   208, 362, 118, 28, IDC_BTN_SHELL_UNREG, nullptr, 0);
-    add_ctrl("BUTTON", "Open in Explorer",       BS_PUSHBUTTON,   336, 362, 142, 28, IDC_BTN_SHELL_OPEN,  nullptr, 0);
-    add_ctrl("BUTTON", "Enable Explorer Mock Demo", BS_AUTOCHECKBOX, 494, 365, 220, 22, IDC_CHK_SHELL_MOCK, nullptr, 0);
-    add_ctrl("STATIC", "Tip: Works per-machine (Admin) or per-user (HKCU) on Windows XP SP3 through Windows 11.",
-             0, 38, 402, 756, 18, IDC_T0_LBL_SHELL2, nullptr, 0);
+    add_ctrl("BUTTON", "Windows Explorer Shell Namespace Extension v3 && AutoPlay (CiderBusShell.dll)", BS_GROUPBOX,
+             24, 308, 790, 126, IDC_T0_GRP_SHELL, nullptr, 0);
+    add_ctrl("STATIC", "Embed 'CiderBus Apple Devices' in My Computer / This PC (Photos, Music, Ringtones, App Docs, Crash Logs, AutoPlay).",
+             0, 38, 332, 762, 18, IDC_T0_LBL_SHELL1, nullptr, 0);
+    add_ctrl("BUTTON", "Register in Explorer",   BS_PUSHBUTTON,   38,  358, 160, 28, IDC_BTN_SHELL_REG,   nullptr, 0);
+    add_ctrl("BUTTON", "Unregister",             BS_PUSHBUTTON,   208, 358, 118, 28, IDC_BTN_SHELL_UNREG, nullptr, 0);
+    add_ctrl("BUTTON", "Open in Explorer",       BS_PUSHBUTTON,   336, 358, 142, 28, IDC_BTN_SHELL_OPEN,  nullptr, 0);
+    add_ctrl("BUTTON", "Enable Explorer Mock Demo", BS_AUTOCHECKBOX, 494, 361, 220, 22, IDC_CHK_SHELL_MOCK, nullptr, 0);
+    add_ctrl("STATIC", "Auto-Detect automatically notifies you in the tray && opens Windows Explorer when you plug in an iPhone/iPad/iPod.",
+             0, 38, 398, 762, 18, IDC_T0_LBL_SHELL2, nullptr, 0);
 
     /* ================= TAB 1: USBMux Daemon & Multi-Port Proxy ================= */
     add_ctrl("BUTTON", "USBMux Daemon, Wireshark PCAP && Windows Service", BS_GROUPBOX,
-             24, 188, 784, 102, IDC_T1_GRP_DAEMON, nullptr, 1);
-    add_ctrl("STATIC", "Daemon Port:", 0, 38, 214, 82, 18, IDC_T1_LBL_DPORT, nullptr, 1);
-    add_ctrl("EDIT", "27015", WS_BORDER | ES_NUMBER, 122, 211, 58, 22, IDC_EDIT_DAEMON_PORT, nullptr, 1);
-    add_ctrl("BUTTON", "Start Daemon", BS_PUSHBUTTON, 188, 209, 106, 26, IDC_BTN_DAEMON_TOGGLE, nullptr, 1);
-    add_ctrl("BUTTON", "PCAP:", BS_AUTOCHECKBOX, 306, 211, 56, 22, IDC_CHK_PCAP, nullptr, 1);
-    add_ctrl("EDIT", "ciderbus_capture.pcap", WS_BORDER | ES_AUTOHSCROLL, 364, 211, 336, 22, IDC_EDIT_PCAP_PATH, nullptr, 1);
-    add_ctrl("BUTTON", "Browse...", BS_PUSHBUTTON, 708, 209, 86, 26, IDC_BTN_BROWSE_PCAP, nullptr, 1);
+             24, 186, 790, 102, IDC_T1_GRP_DAEMON, nullptr, 1);
+    add_ctrl("STATIC", "Daemon Port:", 0, 38, 212, 82, 18, IDC_T1_LBL_DPORT, nullptr, 1);
+    add_ctrl("EDIT", "27015", WS_BORDER | ES_NUMBER, 122, 209, 58, 22, IDC_EDIT_DAEMON_PORT, nullptr, 1);
+    add_ctrl("BUTTON", "Start Daemon", BS_PUSHBUTTON, 188, 207, 106, 26, IDC_BTN_DAEMON_TOGGLE, nullptr, 1);
+    add_ctrl("BUTTON", "PCAP:", BS_AUTOCHECKBOX, 306, 209, 56, 22, IDC_CHK_PCAP, nullptr, 1);
+    add_ctrl("EDIT", "ciderbus_capture.pcap", WS_BORDER | ES_AUTOHSCROLL, 364, 209, 342, 22, IDC_EDIT_PCAP_PATH, nullptr, 1);
+    add_ctrl("BUTTON", "Browse...", BS_PUSHBUTTON, 714, 207, 86, 26, IDC_BTN_BROWSE_PCAP, nullptr, 1);
 
-    add_ctrl("STATIC", "Win Service:", 0, 38, 252, 82, 18, IDC_T1_LBL_SVC, nullptr, 1);
-    add_ctrl("BUTTON", "Install Service",   BS_PUSHBUTTON, 122, 248, 126, 26, IDC_BTN_SVC_INSTALL,   nullptr, 1);
-    add_ctrl("BUTTON", "Uninstall Service", BS_PUSHBUTTON, 256, 248, 128, 26, IDC_BTN_SVC_UNINSTALL, nullptr, 1);
+    add_ctrl("STATIC", "Win Service:", 0, 38, 250, 82, 18, IDC_T1_LBL_SVC, nullptr, 1);
+    add_ctrl("BUTTON", "Install Service",   BS_PUSHBUTTON, 122, 246, 126, 26, IDC_BTN_SVC_INSTALL,   nullptr, 1);
+    add_ctrl("BUTTON", "Uninstall Service", BS_PUSHBUTTON, 256, 246, 128, 26, IDC_BTN_SVC_UNINSTALL, nullptr, 1);
     add_ctrl("STATIC", "Serves binary + XML plist usbmuxd clients (Listen + PairRecord store).",
-             0, 396, 252, 400, 18, IDC_T1_LBL_DTIP, nullptr, 1);
+             0, 396, 250, 404, 18, IDC_T1_LBL_DTIP, nullptr, 1);
 
     add_ctrl("BUTTON", "Multi-Port USB Proxy Manager (Concurrent iproxy Tunnels)", BS_GROUPBOX,
-             24, 298, 784, 138, IDC_T1_GRP_PROXY, nullptr, 1);
-    add_ctrl("STATIC", "Local Port:",  0, 38,  324, 70, 18, IDC_T1_LBL_LPORT, nullptr, 1);
-    add_ctrl("EDIT", "2222", WS_BORDER | ES_NUMBER, 110, 321, 58, 22, IDC_EDIT_PROXY_LPORT, nullptr, 1);
-    add_ctrl("STATIC", "Device Port:", 0, 178, 324, 76, 18, IDC_T1_LBL_PPORT, nullptr, 1);
-    add_ctrl("EDIT", "22",   WS_BORDER | ES_NUMBER, 256, 321, 58, 22, IDC_EDIT_PROXY_DPORT, nullptr, 1);
-    add_ctrl("BUTTON", "Add Tunnel",    BS_PUSHBUTTON, 326, 319, 104, 26, IDC_BTN_PROXY_ADD,      nullptr, 1);
-    add_ctrl("BUTTON", "Stop Selected", BS_PUSHBUTTON, 438, 319, 110, 26, IDC_BTN_PROXY_STOP_ONE, nullptr, 1);
-    add_ctrl("BUTTON", "Stop All",      BS_PUSHBUTTON, 556, 319, 86,  26, IDC_BTN_PROXY_STOP_ALL, nullptr, 1);
+             24, 296, 790, 138, IDC_T1_GRP_PROXY, nullptr, 1);
+    add_ctrl("STATIC", "Local Port:",  0, 38,  322, 70, 18, IDC_T1_LBL_LPORT, nullptr, 1);
+    add_ctrl("EDIT", "2222", WS_BORDER | ES_NUMBER, 110, 319, 58, 22, IDC_EDIT_PROXY_LPORT, nullptr, 1);
+    add_ctrl("STATIC", "Device Port:", 0, 178, 322, 76, 18, IDC_T1_LBL_PPORT, nullptr, 1);
+    add_ctrl("EDIT", "22",   WS_BORDER | ES_NUMBER, 256, 319, 58, 22, IDC_EDIT_PROXY_DPORT, nullptr, 1);
+    add_ctrl("BUTTON", "Add Tunnel",    BS_PUSHBUTTON, 326, 317, 104, 26, IDC_BTN_PROXY_ADD,      nullptr, 1);
+    add_ctrl("BUTTON", "Stop Selected", BS_PUSHBUTTON, 438, 317, 110, 26, IDC_BTN_PROXY_STOP_ONE, nullptr, 1);
+    add_ctrl("BUTTON", "Stop All",      BS_PUSHBUTTON, 556, 317, 86,  26, IDC_BTN_PROXY_STOP_ALL, nullptr, 1);
     add_ctrl("LISTBOX", "", WS_BORDER | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
-             38, 354, 756, 70, IDC_LIST_PROXIES, g_app.mono_font, 1);
+             38, 352, 762, 70, IDC_LIST_PROXIES, g_app.mono_font, 1);
 
     /* ================= TAB 2: AFC File Browser ================= */
-    add_ctrl("STATIC", "Path:", 0, 26, 196, 38, 18, IDC_T2_LBL_PATH, nullptr, 2);
-    add_ctrl("EDIT", "/", WS_BORDER | ES_AUTOHSCROLL, 66, 193, 320, 22, IDC_EDIT_AFC_PATH, nullptr, 2);
-    add_ctrl("BUTTON", "Up",         BS_PUSHBUTTON, 394, 191, 52, 26, IDC_BTN_AFC_UP,      nullptr, 2);
-    add_ctrl("BUTTON", "List / Go",  BS_PUSHBUTTON, 452, 191, 82, 26, IDC_BTN_AFC_REFRESH, nullptr, 2);
-    add_ctrl("EDIT", "NewFolder", WS_BORDER | ES_AUTOHSCROLL, 544, 193, 152, 22, IDC_EDIT_AFC_NEWDIR, nullptr, 2);
-    add_ctrl("BUTTON", "New Folder", BS_PUSHBUTTON, 702, 191, 104, 26, IDC_BTN_AFC_MKDIR,  nullptr, 2);
+    add_ctrl("STATIC", "Path:", 0, 26, 194, 38, 18, IDC_T2_LBL_PATH, nullptr, 2);
+    add_ctrl("EDIT", "/", WS_BORDER | ES_AUTOHSCROLL, 66, 191, 326, 22, IDC_EDIT_AFC_PATH, nullptr, 2);
+    add_ctrl("BUTTON", "Up",         BS_PUSHBUTTON, 400, 189, 52, 26, IDC_BTN_AFC_UP,      nullptr, 2);
+    add_ctrl("BUTTON", "List / Go",  BS_PUSHBUTTON, 458, 189, 82, 26, IDC_BTN_AFC_REFRESH, nullptr, 2);
+    add_ctrl("EDIT", "NewFolder", WS_BORDER | ES_AUTOHSCROLL, 550, 191, 152, 22, IDC_EDIT_AFC_NEWDIR, nullptr, 2);
+    add_ctrl("BUTTON", "New Folder", BS_PUSHBUTTON, 708, 189, 104, 26, IDC_BTN_AFC_MKDIR,  nullptr, 2);
 
     add_ctrl("LISTBOX", "", WS_BORDER | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
-             26, 224, 780, 174, IDC_LIST_AFC, g_app.mono_font, 2);
+             26, 222, 786, 174, IDC_LIST_AFC, g_app.mono_font, 2);
 
-    add_ctrl("BUTTON", "Download (Pull)...", BS_PUSHBUTTON, 26,  406, 146, 28, IDC_BTN_AFC_PULL,    nullptr, 2);
-    add_ctrl("BUTTON", "Upload (Push)...",   BS_PUSHBUTTON, 180, 406, 136, 28, IDC_BTN_AFC_PUSH,    nullptr, 2);
-    add_ctrl("BUTTON", "Delete Selected",    BS_PUSHBUTTON, 324, 406, 128, 28, IDC_BTN_AFC_DELETE,  nullptr, 2);
-    add_ctrl("BUTTON", "Storage Info",       BS_PUSHBUTTON, 460, 406, 114, 28, IDC_BTN_AFC_DEVINFO, nullptr, 2);
+    add_ctrl("BUTTON", "Download (Pull)...", BS_PUSHBUTTON, 26,  404, 146, 28, IDC_BTN_AFC_PULL,    nullptr, 2);
+    add_ctrl("BUTTON", "Upload (Push)...",   BS_PUSHBUTTON, 180, 404, 136, 28, IDC_BTN_AFC_PUSH,    nullptr, 2);
+    add_ctrl("BUTTON", "Delete Selected",    BS_PUSHBUTTON, 324, 404, 128, 28, IDC_BTN_AFC_DELETE,  nullptr, 2);
+    add_ctrl("BUTTON", "Storage Info",       BS_PUSHBUTTON, 460, 404, 114, 28, IDC_BTN_AFC_DEVINFO, nullptr, 2);
 
     /* ================= TAB 3: Syslog, Diagnostics & Apps ================= */
     add_ctrl("BUTTON", "Live iOS Syslog Streamer (com.apple.syslog_relay)", BS_GROUPBOX,
-             24, 188, 784, 72, IDC_T3_GRP_SYSLOG, nullptr, 3);
-    add_ctrl("STATIC", "Filter:", 0, 38, 218, 46, 18, IDC_T3_LBL_FILTER, nullptr, 3);
-    add_ctrl("EDIT", "", WS_BORDER | ES_AUTOHSCROLL, 86, 215, 420, 22, IDC_EDIT_SYSLOG_FILTER, nullptr, 3);
-    add_ctrl("BUTTON", "Start Syslog", BS_PUSHBUTTON, 518, 213, 124, 26, IDC_BTN_SYSLOG_START, nullptr, 3);
-    add_ctrl("BUTTON", "Stop Syslog",  BS_PUSHBUTTON, 650, 213, 124, 26, IDC_BTN_SYSLOG_STOP,  nullptr, 3);
+             24, 186, 790, 72, IDC_T3_GRP_SYSLOG, nullptr, 3);
+    add_ctrl("STATIC", "Filter:", 0, 38, 216, 46, 18, IDC_T3_LBL_FILTER, nullptr, 3);
+    add_ctrl("EDIT", "", WS_BORDER | ES_AUTOHSCROLL, 86, 213, 426, 22, IDC_EDIT_SYSLOG_FILTER, nullptr, 3);
+    add_ctrl("BUTTON", "Start Syslog", BS_PUSHBUTTON, 524, 211, 124, 26, IDC_BTN_SYSLOG_START, nullptr, 3);
+    add_ctrl("BUTTON", "Stop Syslog",  BS_PUSHBUTTON, 656, 211, 124, 26, IDC_BTN_SYSLOG_STOP,  nullptr, 3);
 
     add_ctrl("BUTTON", "Diagnostics && Power Controls (com.apple.mobile.diagnostics_relay)", BS_GROUPBOX,
-             24, 268, 784, 74, IDC_T3_GRP_DIAG, nullptr, 3);
-    add_ctrl("BUTTON", "Battery Health",  BS_PUSHBUTTON, 38,  298, 150, 28, IDC_BTN_DIAG_BATTERY,  nullptr, 3);
-    add_ctrl("BUTTON", "Restart Device",  BS_PUSHBUTTON, 198, 298, 140, 28, IDC_BTN_DIAG_RESTART,  nullptr, 3);
-    add_ctrl("BUTTON", "Sleep Device",    BS_PUSHBUTTON, 348, 298, 140, 28, IDC_BTN_DIAG_SLEEP,    nullptr, 3);
-    add_ctrl("BUTTON", "Shutdown Device", BS_PUSHBUTTON, 498, 298, 150, 28, IDC_BTN_DIAG_SHUTDOWN, nullptr, 3);
+             24, 266, 790, 74, IDC_T3_GRP_DIAG, nullptr, 3);
+    add_ctrl("BUTTON", "Battery Health",  BS_PUSHBUTTON, 38,  296, 150, 28, IDC_BTN_DIAG_BATTERY,  nullptr, 3);
+    add_ctrl("BUTTON", "Restart Device",  BS_PUSHBUTTON, 198, 296, 140, 28, IDC_BTN_DIAG_RESTART,  nullptr, 3);
+    add_ctrl("BUTTON", "Sleep Device",    BS_PUSHBUTTON, 348, 296, 140, 28, IDC_BTN_DIAG_SLEEP,    nullptr, 3);
+    add_ctrl("BUTTON", "Shutdown Device", BS_PUSHBUTTON, 498, 296, 150, 28, IDC_BTN_DIAG_SHUTDOWN, nullptr, 3);
 
     add_ctrl("BUTTON", "Installed Apps, IPA Sideloading && Export (installation_proxy)", BS_GROUPBOX,
-             24, 350, 784, 84, IDC_T3_GRP_APPS, nullptr, 3);
-    add_ctrl("STATIC", "App Type:", 0, 38, 384, 64, 18, IDC_T3_LBL_APPS, nullptr, 3);
-    HWND hCmb = add_ctrl("COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL, 104, 380, 100, 100, IDC_CMB_APP_TYPE, nullptr, 3);
+             24, 348, 790, 84, IDC_T3_GRP_APPS, nullptr, 3);
+    add_ctrl("STATIC", "App Type:", 0, 38, 382, 64, 18, IDC_T3_LBL_APPS, nullptr, 3);
+    HWND hCmb = add_ctrl("COMBOBOX", "", CBS_DROPDOWNLIST | WS_VSCROLL, 104, 378, 100, 100, IDC_CMB_APP_TYPE, nullptr, 3);
     SendMessageA(hCmb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("Any"));
     SendMessageA(hCmb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("User"));
     SendMessageA(hCmb, CB_ADDSTRING, 0, reinterpret_cast<LPARAM>("System"));
     SendMessageA(hCmb, CB_SETCURSEL, 0, 0);
-    add_ctrl("BUTTON", "List Apps",      BS_PUSHBUTTON, 214, 378, 114, 28, IDC_BTN_APPS_LIST,   nullptr, 3);
-    add_ctrl("BUTTON", "Install IPA...", BS_PUSHBUTTON, 336, 378, 126, 28, IDC_BTN_IPA_INSTALL, nullptr, 3);
-    add_ctrl("BUTTON", "Export JSON...", BS_PUSHBUTTON, 470, 378, 120, 28, IDC_BTN_APPS_JSON,   nullptr, 3);
-    add_ctrl("BUTTON", "Export CSV...",  BS_PUSHBUTTON, 598, 378, 120, 28, IDC_BTN_APPS_CSV,    nullptr, 3);
+    add_ctrl("BUTTON", "List Apps",      BS_PUSHBUTTON, 214, 376, 114, 28, IDC_BTN_APPS_LIST,   nullptr, 3);
+    add_ctrl("BUTTON", "Install IPA...", BS_PUSHBUTTON, 336, 376, 126, 28, IDC_BTN_IPA_INSTALL, nullptr, 3);
+    add_ctrl("BUTTON", "Export JSON...", BS_PUSHBUTTON, 470, 376, 120, 28, IDC_BTN_APPS_JSON,   nullptr, 3);
+    add_ctrl("BUTTON", "Export CSV...",  BS_PUSHBUTTON, 598, 376, 120, 28, IDC_BTN_APPS_CSV,    nullptr, 3);
 
-    /* ================= TAB 4: Backup, Media & Developer Toolkit (v1.3.0) ================= */
+    /* ================= TAB 4: Backup, Media & Developer Toolkit ================= */
     add_ctrl("BUTTON", "Local Backup (MobileBackup2), Live Screenshot && Crash Reports", BS_GROUPBOX,
-             24, 188, 784, 108, IDC_T5_GRP_BKP, nullptr, 4);
-    add_ctrl("BUTTON", "Backup Device Now",      BS_PUSHBUTTON, 38,  218, 174, 28, IDC_BTN_BACKUP_NOW,     nullptr, 4);
-    add_ctrl("BUTTON", "Restore Local Backup",   BS_PUSHBUTTON, 222, 218, 174, 28, IDC_BTN_BACKUP_RESTORE, nullptr, 4);
-    add_ctrl("BUTTON", "Capture Screenshot...",  BS_PUSHBUTTON, 406, 218, 180, 28, IDC_BTN_SCREENSHOT,     nullptr, 4);
-    add_ctrl("BUTTON", "Export Crash Logs ZIP",  BS_PUSHBUTTON, 596, 218, 196, 28, IDC_BTN_CRASH_ZIP,      nullptr, 4);
+             24, 186, 790, 108, IDC_T5_GRP_BKP, nullptr, 4);
+    add_ctrl("BUTTON", "Backup Device Now",      BS_PUSHBUTTON, 38,  216, 174, 28, IDC_BTN_BACKUP_NOW,     nullptr, 4);
+    add_ctrl("BUTTON", "Restore Local Backup",   BS_PUSHBUTTON, 222, 216, 174, 28, IDC_BTN_BACKUP_RESTORE, nullptr, 4);
+    add_ctrl("BUTTON", "Capture Screenshot...",  BS_PUSHBUTTON, 406, 216, 180, 28, IDC_BTN_SCREENSHOT,     nullptr, 4);
+    add_ctrl("BUTTON", "Export Crash Logs ZIP",  BS_PUSHBUTTON, 596, 216, 202, 28, IDC_BTN_CRASH_ZIP,      nullptr, 4);
 
     add_ctrl("BUTTON", "Developer Disk Image, Processes, Profiles && GPS Simulator", BS_GROUPBOX,
-             24, 306, 784, 128, IDC_T5_GRP_DEV, nullptr, 4);
-    add_ctrl("BUTTON", "Mount Dev Image...",     BS_PUSHBUTTON, 38,  334, 174, 28, IDC_BTN_DDI_MOUNT,      nullptr, 4);
-    add_ctrl("BUTTON", "List Running Processes", BS_PUSHBUTTON, 222, 334, 180, 28, IDC_BTN_PROCS,          nullptr, 4);
-    add_ctrl("BUTTON", "List Device Profiles",   BS_PUSHBUTTON, 412, 334, 174, 28, IDC_BTN_PROFILES,       nullptr, 4);
+             24, 304, 790, 128, IDC_T5_GRP_DEV, nullptr, 4);
+    add_ctrl("BUTTON", "Mount Dev Image...",     BS_PUSHBUTTON, 38,  332, 174, 28, IDC_BTN_DDI_MOUNT,      nullptr, 4);
+    add_ctrl("BUTTON", "List Running Processes", BS_PUSHBUTTON, 222, 332, 180, 28, IDC_BTN_PROCS,          nullptr, 4);
+    add_ctrl("BUTTON", "List Device Profiles",   BS_PUSHBUTTON, 412, 332, 174, 28, IDC_BTN_PROFILES,       nullptr, 4);
 
-    add_ctrl("STATIC", "GPS Lat/Lon:", 0, 38, 382, 82, 18, IDC_T5_LBL_GPS, nullptr, 4);
-    add_ctrl("EDIT", "37.334900",   WS_BORDER | ES_AUTOHSCROLL, 124, 379, 110, 22, IDC_EDIT_GPS_LAT, nullptr, 4);
-    add_ctrl("EDIT", "-122.009000", WS_BORDER | ES_AUTOHSCROLL, 242, 379, 116, 22, IDC_EDIT_GPS_LON, nullptr, 4);
-    add_ctrl("BUTTON", "Simulate GPS", BS_PUSHBUTTON, 368, 376, 128, 28, IDC_BTN_GPS_SET,   nullptr, 4);
-    add_ctrl("BUTTON", "Clear GPS",    BS_PUSHBUTTON, 506, 376, 112, 28, IDC_BTN_GPS_CLEAR, nullptr, 4);
+    add_ctrl("STATIC", "GPS Lat/Lon:", 0, 38, 380, 82, 18, IDC_T5_LBL_GPS, nullptr, 4);
+    add_ctrl("EDIT", "37.334900",   WS_BORDER | ES_AUTOHSCROLL, 124, 377, 110, 22, IDC_EDIT_GPS_LAT, nullptr, 4);
+    add_ctrl("EDIT", "-122.009000", WS_BORDER | ES_AUTOHSCROLL, 242, 377, 116, 22, IDC_EDIT_GPS_LON, nullptr, 4);
+    add_ctrl("BUTTON", "Simulate GPS", BS_PUSHBUTTON, 368, 374, 128, 28, IDC_BTN_GPS_SET,   nullptr, 4);
+    add_ctrl("BUTTON", "Clear GPS",    BS_PUSHBUTTON, 506, 374, 112, 28, IDC_BTN_GPS_CLEAR, nullptr, 4);
 
-    /* ================= TAB 5: Recovery & DFU ================= */
-    add_ctrl("BUTTON", "Recovery Mode (iBoot)", BS_GROUPBOX, 24, 188, 784, 114, IDC_T4_GRP_REC, nullptr, 5);
-    add_ctrl("STATIC", "iBoot Cmd/Var:", 0, 38, 216, 92, 18, IDC_T4_LBL_CMD, nullptr, 5);
-    add_ctrl("EDIT", "build-version", WS_BORDER | ES_AUTOHSCROLL, 132, 213, 390, 22, IDC_EDIT_REC_CMD, nullptr, 5);
-    add_ctrl("BUTTON", "Send iBoot Cmd", BS_PUSHBUTTON, 532, 211, 132, 26, IDC_BTN_REC_SEND,   nullptr, 5);
-    add_ctrl("BUTTON", "GetEnv",         BS_PUSHBUTTON, 672, 211, 120, 26, IDC_BTN_REC_GETENV, nullptr, 5);
+    /* ================= TAB 5: iTunes Sync & Restore (v1.4.0 1:1 Parity) ================= */
+    add_ctrl("BUTTON", "Media, Ringtones, Books, Camera Roll && MobileSync (iTunesDB + AFC + MobileSync)", BS_GROUPBOX,
+             24, 186, 790, 102, IDC_T6_GRP_MEDIA, nullptr, 5);
+    add_ctrl("BUTTON", "Sync Music/Video...", BS_PUSHBUTTON, 38,  212, 142, 26, IDC_BTN_SYNC_MEDIA,    nullptr, 5);
+    add_ctrl("BUTTON", "Sync Ringtone...",    BS_PUSHBUTTON, 188, 212, 140, 26, IDC_BTN_SYNC_RINGTONE, nullptr, 5);
+    add_ctrl("BUTTON", "Sync Book...",        BS_PUSHBUTTON, 336, 212, 126, 26, IDC_BTN_SYNC_BOOK,     nullptr, 5);
+    add_ctrl("BUTTON", "Import Camera Roll",  BS_PUSHBUTTON, 470, 212, 152, 26, IDC_BTN_IMPORT_PHOTOS, nullptr, 5);
+    add_ctrl("BUTTON", "List Media Library",  BS_PUSHBUTTON, 630, 212, 168, 26, IDC_BTN_LIST_MEDIA,    nullptr, 5);
 
-    add_ctrl("STATIC", "Image File:", 0, 38, 256, 92, 18, IDC_T4_LBL_IMG, nullptr, 5);
-    add_ctrl("EDIT", "", WS_BORDER | ES_AUTOHSCROLL, 132, 253, 390, 22, IDC_EDIT_IMG_PATH, nullptr, 5);
-    add_ctrl("BUTTON", "Browse...",       BS_PUSHBUTTON, 532, 251, 100, 26, IDC_BTN_BROWSE_IMG, nullptr, 5);
-    add_ctrl("BUTTON", "Recovery Upload", BS_PUSHBUTTON, 640, 251, 152, 26, IDC_BTN_REC_UPLOAD, nullptr, 5);
+    add_ctrl("BUTTON", "Export Contacts (.vcf)",  BS_PUSHBUTTON, 38,  248, 156, 26, IDC_BTN_EXP_CONTACTS,  nullptr, 5);
+    add_ctrl("BUTTON", "Export Calendars (.ics)", BS_PUSHBUTTON, 202, 248, 162, 26, IDC_BTN_EXP_CALENDARS, nullptr, 5);
+    add_ctrl("BUTTON", "Export Notes (JSON)",     BS_PUSHBUTTON, 372, 248, 146, 26, IDC_BTN_EXP_NOTES,     nullptr, 5);
+    add_ctrl("BUTTON", "Create Playlist",         BS_PUSHBUTTON, 526, 248, 126, 26, IDC_BTN_NEW_PLAYLIST,  nullptr, 5);
+    add_ctrl("BUTTON", "Refresh Capacity",        BS_PUSHBUTTON, 660, 248, 138, 26, IDC_BTN_STORAGE_INFO,  nullptr, 5);
 
-    add_ctrl("BUTTON", "DFU Mode (SecureROM USB DFU 1.1)", BS_GROUPBOX, 24, 312, 784, 116, IDC_T4_GRP_DFU, nullptr, 5);
-    add_ctrl("BUTTON", "DFU Status",     BS_PUSHBUTTON, 38,  342, 150, 28, IDC_BTN_DFU_STATUS, nullptr, 5);
-    add_ctrl("BUTTON", "DFU Send Image", BS_PUSHBUTTON, 198, 342, 160, 28, IDC_BTN_DFU_SEND,   nullptr, 5);
-    add_ctrl("BUTTON", "DFU Abort",      BS_PUSHBUTTON, 368, 342, 140, 28, IDC_BTN_DFU_ABORT,  nullptr, 5);
+    add_ctrl("BUTTON", "Device Admin, Wi-Fi Sync, Encrypted Backups && IPSW Update / Restore", BS_GROUPBOX,
+             24, 296, 790, 138, IDC_T6_GRP_ADMIN, nullptr, 5);
+    add_ctrl("STATIC", "Device Name:", 0, 38, 325, 80, 18, IDC_T6_LBL_NAME, nullptr, 5);
+    add_ctrl("EDIT", "CiderBus iPhone", WS_BORDER | ES_AUTOHSCROLL, 120, 322, 168, 22, IDC_EDIT_DEV_NAME, nullptr, 5);
+    add_ctrl("BUTTON", "Rename Device",     BS_PUSHBUTTON, 296, 320, 114, 26, IDC_BTN_RENAME_DEV,   nullptr, 5);
+    add_ctrl("BUTTON", "Toggle Wi-Fi Sync", BS_PUSHBUTTON, 418, 320, 132, 26, IDC_BTN_WIFI_TOGGLE,  nullptr, 5);
+    add_ctrl("BUTTON", "Encrypt Backups",   BS_PUSHBUTTON, 558, 320, 124, 26, IDC_BTN_BKP_ENCRYPT,  nullptr, 5);
+    add_ctrl("BUTTON", "Activate",          BS_PUSHBUTTON, 690, 320, 108, 26, IDC_BTN_ACTIVATE_DEV, nullptr, 5);
+
+    add_ctrl("STATIC", "IPSW File:", 0, 38, 363, 66, 18, IDC_T6_LBL_IPSW, nullptr, 5);
+    add_ctrl("EDIT", "", WS_BORDER | ES_AUTOHSCROLL, 106, 360, 256, 22, IDC_EDIT_IPSW_PATH, nullptr, 5);
+    add_ctrl("BUTTON", "Browse...",       BS_PUSHBUTTON, 368, 358, 74,  26, IDC_BTN_BROWSE_IPSW,  nullptr, 5);
+    add_ctrl("BUTTON", "Inspect IPSW",    BS_PUSHBUTTON, 448, 358, 94,  26, IDC_BTN_INSPECT_IPSW, nullptr, 5);
+    add_ctrl("BUTTON", "Check Update",    BS_PUSHBUTTON, 548, 358, 110, 26, IDC_BTN_CHECK_UPDATE, nullptr, 5);
+    add_ctrl("BUTTON", "Update / Restore",BS_PUSHBUTTON, 664, 358, 134, 26, IDC_BTN_RESTORE_IPSW, nullptr, 5);
+
+    add_ctrl("STATIC", "1:1 iTunes parity: Sync media/ringtones/books/photos, export Contacts/Calendars/Notes, rename, encrypt backups && restore IPSW.",
+             0, 38, 400, 760, 18, IDC_T6_LBL_TIP, nullptr, 5);
+
+    /* ================= TAB 6: Recovery & DFU ================= */
+    add_ctrl("BUTTON", "Recovery Mode (iBoot)", BS_GROUPBOX, 24, 186, 790, 114, IDC_T4_GRP_REC, nullptr, 6);
+    add_ctrl("STATIC", "iBoot Cmd/Var:", 0, 38, 214, 92, 18, IDC_T4_LBL_CMD, nullptr, 6);
+    add_ctrl("EDIT", "build-version", WS_BORDER | ES_AUTOHSCROLL, 132, 211, 396, 22, IDC_EDIT_REC_CMD, nullptr, 6);
+    add_ctrl("BUTTON", "Send iBoot Cmd", BS_PUSHBUTTON, 538, 209, 132, 26, IDC_BTN_REC_SEND,   nullptr, 6);
+    add_ctrl("BUTTON", "GetEnv",         BS_PUSHBUTTON, 678, 209, 120, 26, IDC_BTN_REC_GETENV, nullptr, 6);
+
+    add_ctrl("STATIC", "Image File:", 0, 38, 254, 92, 18, IDC_T4_LBL_IMG, nullptr, 6);
+    add_ctrl("EDIT", "", WS_BORDER | ES_AUTOHSCROLL, 132, 251, 396, 22, IDC_EDIT_IMG_PATH, nullptr, 6);
+    add_ctrl("BUTTON", "Browse...",       BS_PUSHBUTTON, 538, 249, 100, 26, IDC_BTN_BROWSE_IMG, nullptr, 6);
+    add_ctrl("BUTTON", "Recovery Upload", BS_PUSHBUTTON, 646, 249, 152, 26, IDC_BTN_REC_UPLOAD, nullptr, 6);
+
+    add_ctrl("BUTTON", "DFU Mode (SecureROM USB DFU 1.1)", BS_GROUPBOX, 24, 310, 790, 116, IDC_T4_GRP_DFU, nullptr, 6);
+    add_ctrl("BUTTON", "DFU Status",     BS_PUSHBUTTON, 38,  340, 150, 28, IDC_BTN_DFU_STATUS, nullptr, 6);
+    add_ctrl("BUTTON", "DFU Send Image", BS_PUSHBUTTON, 198, 340, 160, 28, IDC_BTN_DFU_SEND,   nullptr, 6);
+    add_ctrl("BUTTON", "DFU Abort",      BS_PUSHBUTTON, 368, 340, 140, 28, IDC_BTN_DFU_ABORT,  nullptr, 6);
     add_ctrl("STATIC", "Tip: Choose an Image File above, select a DFU-mode device, and click DFU Send Image (2048B blocks with live progress).",
-             0, 38, 386, 756, 18, IDC_T4_LBL_DFUTIP, nullptr, 5);
+             0, 38, 384, 762, 18, IDC_T4_LBL_DFUTIP, nullptr, 6);
+
+    /* ================= Iconic iTunes-Style Storage Capacity Bar ================= */
+    add_ctrl("STATIC", "", SS_OWNERDRAW, 12, 452, 814, 38, IDC_STORAGE_BAR);
 
     /* ================= Shared Bottom Activity Log & Progress ================= */
-    add_ctrl("BUTTON", "Live Activity Log && Transfer Progress", BS_GROUPBOX, 12, 456, 808, 184, 0);
+    add_ctrl("BUTTON", "Live Activity Log && Transfer Progress", BS_GROUPBOX, 12, 496, 814, 182, 0);
     add_ctrl("EDIT", "", WS_BORDER | WS_VSCROLL | ES_MULTILINE | ES_READONLY | ES_AUTOVSCROLL,
-             24, 476, 784, 120, IDC_EDIT_LOG, g_app.mono_font);
-    add_ctrl("STATIC", "Ready", SS_ENDELLIPSIS, 24, 608, 220, 18, IDC_LBL_STATUS);
-    HWND hProg = add_ctrl(PROGRESS_CLASSA, "", PBS_SMOOTH, 250, 606, 464, 20, IDC_PROGRESS);
+             24, 516, 790, 118, IDC_EDIT_LOG, g_app.mono_font);
+    add_ctrl("STATIC", "Ready", SS_ENDELLIPSIS, 24, 646, 220, 18, IDC_LBL_STATUS);
+    HWND hProg = add_ctrl(PROGRESS_CLASSA, "", PBS_SMOOTH, 250, 644, 470, 20, IDC_PROGRESS);
     if (hProg) {
         SendMessageA(hProg, PBM_SETRANGE32, 0, 100);
         SendMessageA(hProg, PBM_SETPOS, 0, 0);
     }
-    add_ctrl("BUTTON", "Clear Log", BS_PUSHBUTTON, 722, 603, 86, 26, IDC_BTN_CLEAR_LOG);
+    add_ctrl("BUTTON", "Clear Log", BS_PUSHBUTTON, 728, 641, 86, 26, IDC_BTN_CLEAR_LOG);
 
     /* System Tray Icon */
     g_app.nid.cbSize           = sizeof(g_app.nid);
@@ -959,16 +1263,18 @@ void create_ui(HWND hwnd) {
     g_app.nid.uCallbackMessage = WM_APP_TRAY;
     g_app.nid.hIcon            = g_app.icon_small ? g_app.icon_small
                                                   : LoadIconA(nullptr, IDI_APPLICATION);
-    std::strncpy(g_app.nid.szTip, "CiderBus v1.3.0 - Apple Mobile Device Driver", sizeof(g_app.nid.szTip) - 1);
+    std::strncpy(g_app.nid.szTip, "CiderBus v1.4.0 - Apple Mobile Device Driver & iTunes Parity", sizeof(g_app.nid.szTip) - 1);
     g_app.tray_added = (Shell_NotifyIconA(NIM_ADD, &g_app.nid) != FALSE);
 
-    CheckDlgButton(hwnd, IDC_CHK_HOTPLUG, BST_CHECKED);
+    CheckDlgButton(hwnd, IDC_CHK_HOTPLUG,       BST_CHECKED);
+    CheckDlgButton(hwnd, IDC_CHK_AUTO_NOTIFY,   g_app.auto_notify ? BST_CHECKED : BST_UNCHECKED);
+    CheckDlgButton(hwnd, IDC_CHK_AUTO_EXPLORER, g_app.auto_open_explorer ? BST_CHECKED : BST_UNCHECKED);
     if (g_app.use_mock) CheckDlgButton(hwnd, IDC_CHK_MOCK, BST_CHECKED);
 
     SendMessageA(hTab, TCM_SETCURSEL, static_cast<WPARAM>(g_app.initial_tab), 0);
     select_tab(g_app.initial_tab);
 
-    append_log("CiderBus v1.3.0 Control Center started (XP SP3 - Win 11 | Shell v2 + TLS + Backup2 + Media + Dev).");
+    append_log("CiderBus v1.4.0 Control Center started (Auto-Detect Notify + Auto-Open Explorer + 1:1 iTunes Parity).");
     switch_transport(g_app.use_mock);
 }
 
@@ -995,6 +1301,35 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         create_ui(hwnd);
         return 0;
 
+    case WM_DRAWITEM: {
+        auto* dis = reinterpret_cast<DRAWITEMSTRUCT*>(lp);
+        if (dis && dis->CtlID == IDC_STORAGE_BAR) {
+            draw_storage_bar(dis);
+            return TRUE;
+        }
+        break;
+    }
+
+    case WM_DEVICECHANGE:
+        if ((wp == DBT_DEVICEARRIVAL || wp == DBT_DEVICEREMOVECOMPLETE) &&
+            IsDlgButtonChecked(hwnd, IDC_CHK_HOTPLUG) == BST_CHECKED) {
+            refresh_device_list(false);
+            if (wp == DBT_DEVICEARRIVAL) {
+                for (const auto& d : g_app.devices) {
+                    if (std::find(g_app.known_device_ids.begin(), g_app.known_device_ids.end(), d.device_id) == g_app.known_device_ids.end()) {
+                        g_app.known_device_ids.push_back(d.device_id);
+                        append_log("USB Device Arrival detected: Apple Device #" + std::to_string(d.device_id) +
+                                   " (" + idevice_mode_str(d.mode) + ")");
+                        handle_device_arrival_async(d.device_id, g_app.auto_open_explorer);
+                    }
+                }
+            } else {
+                g_app.known_device_ids.clear();
+                for (const auto& d : g_app.devices) g_app.known_device_ids.push_back(d.device_id);
+            }
+        }
+        return TRUE;
+
     case WM_NOTIFY: {
         auto* nm = reinterpret_cast<NMHDR*>(lp);
         if (nm && nm->idFrom == IDC_TAB_MAIN && nm->code == TCN_SELCHANGE) {
@@ -1004,9 +1339,58 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         return 0;
     }
 
-    case WM_APP_HOTPLUG:
+    case WM_APP_HOTPLUG: {
+        bool attached = (wp != 0);
+        uint32_t dev_id = static_cast<uint32_t>(lp);
         refresh_device_list(false);
+        if (attached && dev_id != 0) {
+            if (std::find(g_app.known_device_ids.begin(), g_app.known_device_ids.end(), dev_id) == g_app.known_device_ids.end()) {
+                g_app.known_device_ids.push_back(dev_id);
+                append_log("Auto-Detect: Apple device #" + std::to_string(dev_id) + " connected!");
+                handle_device_arrival_async(dev_id, g_app.auto_open_explorer);
+            }
+        } else if (!attached && dev_id != 0) {
+            g_app.known_device_ids.erase(
+                std::remove(g_app.known_device_ids.begin(), g_app.known_device_ids.end(), dev_id),
+                g_app.known_device_ids.end());
+            append_log("Auto-Detect: Apple device #" + std::to_string(dev_id) + " disconnected.");
+            if (g_app.auto_notify) {
+                show_tray_notification("CiderBus: Apple Device Disconnected",
+                                       "Device #" + std::to_string(dev_id) + " was safely removed.");
+            }
+        }
         return 0;
+    }
+
+    case WM_APP_STORAGE_UPD: {
+        {
+            std::lock_guard<std::mutex> lk(g_app.ui_mu);
+            g_app.storage_usage     = g_app.pending_storage;
+            g_app.has_storage_usage = true;
+        }
+        HWND hBar = GetDlgItem(hwnd, IDC_STORAGE_BAR);
+        if (hBar) InvalidateRect(hBar, nullptr, TRUE);
+        return 0;
+    }
+
+    case WM_APP_NOTIFY_READY: {
+        std::string title, body;
+        bool open_exp = false;
+        {
+            std::lock_guard<std::mutex> lk(g_app.ui_mu);
+            title    = g_app.pending_notify_title;
+            body     = g_app.pending_notify_body;
+            open_exp = g_app.pending_notify_open_explorer;
+        }
+        if (g_app.auto_notify) {
+            show_tray_notification(title, body);
+            append_log("[NOTIFY] " + title + " — " + body);
+        }
+        if (open_exp && g_app.auto_open_explorer) {
+            open_in_explorer();
+        }
+        return 0;
+    }
 
     case WM_APP_LOG: {
         std::vector<std::string> batch;
@@ -1060,6 +1444,8 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             ShowWindow(hwnd, SW_SHOW);
             ShowWindow(hwnd, SW_RESTORE);
             SetForegroundWindow(hwnd);
+        } else if (lp == NIN_BALLOONUSERCLICK) {
+            open_in_explorer();
         } else if (lp == WM_RBUTTONUP) {
             show_tray_menu(hwnd);
         }
@@ -1068,6 +1454,11 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_COMMAND: {
         const int id   = LOWORD(wp);
         const int code = HIWORD(wp);
+
+        if (id == IDC_LIST_DEVICES && code == LBN_SELCHANGE) {
+            refresh_storage_bar_async();
+            return 0;
+        }
 
         if (id == IDC_LIST_AFC && code == LBN_DBLCLK) {
             HWND hList = GetDlgItem(hwnd, IDC_LIST_AFC);
@@ -1085,9 +1476,29 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
         case IDC_CHK_HOTPLUG:
             restart_hotplug(IsDlgButtonChecked(hwnd, IDC_CHK_HOTPLUG) == BST_CHECKED);
             append_log(IsDlgButtonChecked(hwnd, IDC_CHK_HOTPLUG) == BST_CHECKED
-                           ? "Auto-Hotplug monitoring enabled."
-                           : "Auto-Hotplug monitoring paused.");
+                           ? "Auto-Detect USB monitoring enabled."
+                           : "Auto-Detect USB monitoring paused.");
             return 0;
+        case IDC_CHK_AUTO_NOTIFY:
+            g_app.auto_notify = (IsDlgButtonChecked(hwnd, IDC_CHK_AUTO_NOTIFY) == BST_CHECKED);
+            save_pref_bool("AutoNotify", g_app.auto_notify);
+            append_log(std::string("Plug-in Tray Notification ") + (g_app.auto_notify ? "ENABLED" : "DISABLED") +
+                       " (saved to HKCU\\Software\\CiderBus\\AutoNotify).");
+            return 0;
+        case IDC_CHK_AUTO_EXPLORER:
+            g_app.auto_open_explorer = (IsDlgButtonChecked(hwnd, IDC_CHK_AUTO_EXPLORER) == BST_CHECKED);
+            save_pref_bool("AutoOpenExplorer", g_app.auto_open_explorer);
+            append_log(std::string("Auto-Open Windows Explorer on plug-in ") +
+                       (g_app.auto_open_explorer ? "ENABLED" : "DISABLED") +
+                       " (saved to HKCU\\Software\\CiderBus\\AutoOpenExplorer).");
+            return 0;
+        case IDC_BTN_SIM_PLUGIN: {
+            const auto* dev = get_selected_device();
+            uint32_t dev_id = dev ? dev->device_id : 1u;
+            append_log("Simulating USB Plug-in event for Apple Device #" + std::to_string(dev_id) + "...");
+            handle_device_arrival_async(dev_id, g_app.auto_open_explorer);
+            return 0;
+        }
         case IDC_BTN_REFRESH:
         case IDM_TRAY_REFRESH:
             refresh_device_list();
@@ -1786,6 +2197,314 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             });
             return 0;
         }
+        /* Tab 5: iTunes Sync & Restore (v1.4.0) */
+        case IDC_BTN_SYNC_MEDIA: {
+            const auto* dev = get_selected_device();
+            if (!dev || dev->mode != IDEVICE_MODE_NORMAL) { append_log("Select a Normal-mode device to sync media."); return 0; }
+            std::string src = browse_file_dialog(false, "Media Files (*.mp3;*.m4a;*.aac;*.mp4;*.mov)\0*.mp3;*.m4a;*.aac;*.mp4;*.mov\0All Files (*.*)\0*.*\0");
+            if (src.empty()) return 0;
+            auto ctx = g_app.ctx;
+            uint32_t dev_id = dev->device_id;
+            run_async_task("Sync Media Track", [ctx, dev_id, src]() {
+                idevice_status_t st = IDEVICE_OK;
+                auto sess = ctx->open_mux(dev_id, &st);
+                auto media = sess ? idevice::MediaSyncClient::connect(sess, 5000, &st) : nullptr;
+                if (!media) { post_log(std::string("MediaSync connect failed: ") + idevice_status_str(st)); return; }
+                size_t sl = src.find_last_of("\\/");
+                idevice::MediaTrackInfo meta{};
+                meta.title = (sl != std::string::npos) ? src.substr(sl + 1) : src;
+                meta.artist = "CiderBus Sync";
+                meta.album  = "Synced Library";
+                idevice::MediaTrackInfo synced{};
+                st = media->sync_track(src, meta, synced);
+                post_progress(st == IDEVICE_OK ? 100 : 0, st == IDEVICE_OK ? "Media synced" : "Sync failed");
+                post_log("Synced Media #" + std::to_string(synced.track_id) + " -> " + synced.remote_path +
+                         " (" + idevice_status_str(st) + ")");
+            });
+            return 0;
+        }
+        case IDC_BTN_SYNC_RINGTONE: {
+            const auto* dev = get_selected_device();
+            if (!dev || dev->mode != IDEVICE_MODE_NORMAL) { append_log("Select a Normal-mode device to sync ringtone."); return 0; }
+            std::string src = browse_file_dialog(false, "iPhone Ringtones (*.m4r;*.m4a)\0*.m4r;*.m4a\0All Files (*.*)\0*.*\0");
+            if (src.empty()) return 0;
+            auto ctx = g_app.ctx;
+            uint32_t dev_id = dev->device_id;
+            run_async_task("Sync Ringtone", [ctx, dev_id, src]() {
+                idevice_status_t st = IDEVICE_OK;
+                auto sess = ctx->open_mux(dev_id, &st);
+                auto media = sess ? idevice::MediaSyncClient::connect(sess, 5000, &st) : nullptr;
+                if (!media) { post_log(std::string("MediaSync connect failed: ") + idevice_status_str(st)); return; }
+                st = media->sync_ringtone(src, "");
+                post_progress(st == IDEVICE_OK ? 100 : 0, st == IDEVICE_OK ? "Ringtone synced" : "Failed");
+                post_log("Sync Ringtone (" + src + ") -> " + idevice_status_str(st));
+            });
+            return 0;
+        }
+        case IDC_BTN_SYNC_BOOK: {
+            const auto* dev = get_selected_device();
+            if (!dev || dev->mode != IDEVICE_MODE_NORMAL) { append_log("Select a Normal-mode device to sync book."); return 0; }
+            std::string src = browse_file_dialog(false, "Books (*.epub;*.pdf)\0*.epub;*.pdf\0All Files (*.*)\0*.*\0");
+            if (src.empty()) return 0;
+            auto ctx = g_app.ctx;
+            uint32_t dev_id = dev->device_id;
+            run_async_task("Sync Book", [ctx, dev_id, src]() {
+                idevice_status_t st = IDEVICE_OK;
+                auto sess = ctx->open_mux(dev_id, &st);
+                auto media = sess ? idevice::MediaSyncClient::connect(sess, 5000, &st) : nullptr;
+                if (!media) { post_log(std::string("MediaSync connect failed: ") + idevice_status_str(st)); return; }
+                st = media->sync_book(src);
+                post_progress(st == IDEVICE_OK ? 100 : 0, st == IDEVICE_OK ? "Book synced" : "Failed");
+                post_log("Sync Book (" + src + ") -> " + idevice_status_str(st));
+            });
+            return 0;
+        }
+        case IDC_BTN_IMPORT_PHOTOS: {
+            const auto* dev = get_selected_device();
+            if (!dev || dev->mode != IDEVICE_MODE_NORMAL) { append_log("Select a Normal-mode device to import Camera Roll."); return 0; }
+            char tmp[MAX_PATH] = {};
+            GetTempPathA(MAX_PATH, tmp);
+            std::string dst_dir = std::string(tmp) + "CiderBusCameraRoll";
+            auto ctx = g_app.ctx;
+            uint32_t dev_id = dev->device_id;
+            run_async_task("Import Camera Roll", [ctx, dev_id, dst_dir]() {
+                idevice_status_t st = IDEVICE_OK;
+                auto sess = ctx->open_mux(dev_id, &st);
+                auto media = sess ? idevice::MediaSyncClient::connect(sess, 5000, &st) : nullptr;
+                if (!media) { post_log(std::string("MediaSync connect failed: ") + idevice_status_str(st)); return; }
+                size_t cnt = 0;
+                st = media->import_camera_roll(dst_dir, cnt, [](size_t done, size_t tot, const std::string& item) {
+                    int pct = tot ? static_cast<int>((done * 100) / tot) : 100;
+                    post_progress(pct, "Importing " + item);
+                });
+                post_progress(st == IDEVICE_OK ? 100 : 0, "Camera Roll imported");
+                post_log("Imported " + std::to_string(cnt) + " Camera Roll photo(s) -> " + dst_dir +
+                         " (" + idevice_status_str(st) + ")");
+            });
+            return 0;
+        }
+        case IDC_BTN_LIST_MEDIA: {
+            const auto* dev = get_selected_device();
+            if (!dev || dev->mode != IDEVICE_MODE_NORMAL) { append_log("Select a Normal-mode device."); return 0; }
+            auto ctx = g_app.ctx;
+            uint32_t dev_id = dev->device_id;
+            run_async_task("List Media Library", [ctx, dev_id]() {
+                idevice_status_t st = IDEVICE_OK;
+                auto sess = ctx->open_mux(dev_id, &st);
+                auto media = sess ? idevice::MediaSyncClient::connect(sess, 5000, &st) : nullptr;
+                if (!media) { post_log(std::string("MediaSync connect failed: ") + idevice_status_str(st)); return; }
+                std::vector<idevice::MediaTrackInfo> tracks;
+                std::vector<std::string> tones, books;
+                media->list_tracks(tracks);
+                media->list_ringtones(tones);
+                media->list_books(books);
+                post_progress(100, "Library loaded");
+                post_log("=== iTunes Media Library: " + std::to_string(tracks.size()) + " track(s), " +
+                         std::to_string(tones.size()) + " ringtone(s), " + std::to_string(books.size()) + " book(s) ===");
+                for (const auto& t : tracks) {
+                    post_log("  [" + t.media_type + " #" + std::to_string(t.track_id) + "] " + t.title +
+                             " - " + t.artist + " (" + t.remote_path + ")");
+                }
+                for (const auto& r : tones) post_log("  [Ringtone] " + r);
+                for (const auto& b : books) post_log("  [Book] " + b);
+            });
+            return 0;
+        }
+        case IDC_BTN_NEW_PLAYLIST: {
+            const auto* dev = get_selected_device();
+            if (!dev || dev->mode != IDEVICE_MODE_NORMAL) { append_log("Select a Normal-mode device."); return 0; }
+            auto ctx = g_app.ctx;
+            uint32_t dev_id = dev->device_id;
+            run_async_task("Create Playlist", [ctx, dev_id]() {
+                idevice_status_t st = IDEVICE_OK;
+                auto sess = ctx->open_mux(dev_id, &st);
+                auto media = sess ? idevice::MediaSyncClient::connect(sess, 5000, &st) : nullptr;
+                if (!media) { post_log(std::string("MediaSync connect failed: ") + idevice_status_str(st)); return; }
+                std::vector<idevice::MediaTrackInfo> tracks;
+                media->list_tracks(tracks);
+                std::vector<uint32_t> ids;
+                for (const auto& t : tracks) ids.push_back(t.track_id);
+                st = media->create_playlist("CiderBus Favorites", ids);
+                post_progress(100, "Playlist saved");
+                post_log("Saved iTunesDB playlist 'CiderBus Favorites' (" + std::to_string(ids.size()) +
+                         " tracks) -> " + idevice_status_str(st));
+            });
+            return 0;
+        }
+        case IDC_BTN_STORAGE_INFO:
+            refresh_storage_bar_async();
+            append_log("Refreshed iTunes storage capacity usage bar.");
+            return 0;
+        case IDC_BTN_EXP_CONTACTS:
+        case IDC_BTN_EXP_CALENDARS:
+        case IDC_BTN_EXP_NOTES: {
+            const auto* dev = get_selected_device();
+            if (!dev || dev->mode != IDEVICE_MODE_NORMAL) { append_log("Select a Normal-mode device for MobileSync."); return 0; }
+            std::string dst;
+            if (id == IDC_BTN_EXP_CONTACTS) {
+                dst = browse_file_dialog(true, "vCard Contacts (*.vcf)\0*.vcf\0", "idevice_contacts.vcf");
+            } else if (id == IDC_BTN_EXP_CALENDARS) {
+                dst = browse_file_dialog(true, "iCalendar (*.ics)\0*.ics\0", "idevice_calendars.ics");
+            } else {
+                dst = browse_file_dialog(true, "JSON Notes (*.json)\0*.json\0", "idevice_notes.json");
+            }
+            if (dst.empty()) return 0;
+            auto ctx = g_app.ctx;
+            uint32_t dev_id = dev->device_id;
+            run_async_task("MobileSync Export", [ctx, dev_id, id, dst]() {
+                idevice_status_t st = IDEVICE_OK;
+                auto sess = ctx->open_mux(dev_id, &st);
+                auto ms = sess ? idevice::MobileSyncClient::connect(sess, 5000, &st) : nullptr;
+                if (!ms) { post_log(std::string("mobilesync connect failed: ") + idevice_status_str(st)); return; }
+                std::string body;
+                size_t count = 0;
+                if (id == IDC_BTN_EXP_CONTACTS) {
+                    std::vector<idevice::ContactRecord> v;
+                    st = ms->fetch_contacts(v);
+                    count = v.size();
+                    body = idevice::MobileSyncClient::contacts_to_vcard(v);
+                } else if (id == IDC_BTN_EXP_CALENDARS) {
+                    std::vector<idevice::CalendarEventRecord> v;
+                    st = ms->fetch_calendars(v);
+                    count = v.size();
+                    body = idevice::MobileSyncClient::calendars_to_ics(v);
+                } else {
+                    std::vector<idevice::NoteRecord> v;
+                    st = ms->fetch_notes(v);
+                    count = v.size();
+                    body = idevice::MobileSyncClient::notes_to_json(v);
+                }
+                std::vector<uint8_t> bytes(body.begin(), body.end());
+                if (st == IDEVICE_OK && write_file_bytes(dst, bytes)) {
+                    post_progress(100, "MobileSync export complete");
+                    post_log("MobileSync exported " + std::to_string(count) + " item(s) -> " + dst);
+                } else {
+                    post_progress(0, "MobileSync export failed");
+                    post_log("MobileSync export failed: " + std::string(idevice_status_str(st)));
+                }
+            });
+            return 0;
+        }
+        case IDC_BTN_RENAME_DEV: {
+            const auto* dev = get_selected_device();
+            if (!dev || dev->mode != IDEVICE_MODE_NORMAL) { append_log("Select a Normal-mode device to rename."); return 0; }
+            std::string new_name = get_ctrl_text(IDC_EDIT_DEV_NAME);
+            if (new_name.empty()) { append_log("Enter a non-empty Device Name first."); return 0; }
+            auto ctx = g_app.ctx;
+            uint32_t dev_id = dev->device_id;
+            run_async_task("Rename Device", [ctx, dev_id, new_name]() {
+                auto sess = ctx->open_mux(dev_id);
+                idevice_status_t st = sess ? idevice::ItunesAdminClient::rename_device(sess, new_name) : IDEVICE_ERR_IO;
+                post_progress(100, "Rename complete");
+                post_log("Renamed device -> \"" + new_name + "\" (" + idevice_status_str(st) + ")");
+            });
+            return 0;
+        }
+        case IDC_BTN_WIFI_TOGGLE: {
+            const auto* dev = get_selected_device();
+            if (!dev || dev->mode != IDEVICE_MODE_NORMAL) { append_log("Select a Normal-mode device."); return 0; }
+            g_app.wifi_sync_state = !g_app.wifi_sync_state;
+            bool enable = g_app.wifi_sync_state;
+            auto ctx = g_app.ctx;
+            uint32_t dev_id = dev->device_id;
+            run_async_task("Toggle Wi-Fi Sync", [ctx, dev_id, enable]() {
+                auto sess = ctx->open_mux(dev_id);
+                idevice_status_t st = sess ? idevice::ItunesAdminClient::set_wifi_sync(sess, enable) : IDEVICE_ERR_IO;
+                post_progress(100, "Wi-Fi Sync updated");
+                post_log(std::string("Wi-Fi Sync -> ") + (enable ? "ENABLED" : "DISABLED") + " (" + idevice_status_str(st) + ")");
+            });
+            return 0;
+        }
+        case IDC_BTN_BKP_ENCRYPT: {
+            const auto* dev = get_selected_device();
+            if (!dev || dev->mode != IDEVICE_MODE_NORMAL) { append_log("Select a Normal-mode device."); return 0; }
+            g_app.backup_encrypt_state = !g_app.backup_encrypt_state;
+            bool enable = g_app.backup_encrypt_state;
+            auto ctx = g_app.ctx;
+            uint32_t dev_id = dev->device_id;
+            run_async_task("Backup Encryption", [ctx, dev_id, enable]() {
+                auto sess = ctx->open_mux(dev_id);
+                idevice_status_t st = sess ? idevice::ItunesAdminClient::set_backup_encryption(sess, enable, "ciderbus") : IDEVICE_ERR_IO;
+                post_progress(100, "Backup encryption updated");
+                post_log(std::string("Encrypted Local Backups -> ") + (enable ? "ENABLED" : "DISABLED") + " (" + idevice_status_str(st) + ")");
+            });
+            return 0;
+        }
+        case IDC_BTN_ACTIVATE_DEV: {
+            const auto* dev = get_selected_device();
+            if (!dev || dev->mode != IDEVICE_MODE_NORMAL) { append_log("Select a Normal-mode device."); return 0; }
+            auto ctx = g_app.ctx;
+            uint32_t dev_id = dev->device_id;
+            run_async_task("Activate Device", [ctx, dev_id]() {
+                auto sess = ctx->open_mux(dev_id);
+                idevice_status_t st = sess ? idevice::ItunesAdminClient::activate_device(sess, true) : IDEVICE_ERR_IO;
+                post_progress(100, "Activation complete");
+                post_log(std::string("Device Activation -> ") + idevice_status_str(st));
+            });
+            return 0;
+        }
+        case IDC_BTN_BROWSE_IPSW: {
+            std::string p = browse_file_dialog(false, "Apple iOS Firmware (*.ipsw)\0*.ipsw\0All Files (*.*)\0*.*\0");
+            if (!p.empty()) SetDlgItemTextA(hwnd, IDC_EDIT_IPSW_PATH, p.c_str());
+            return 0;
+        }
+        case IDC_BTN_INSPECT_IPSW: {
+            std::string p = get_ctrl_text(IDC_EDIT_IPSW_PATH);
+            if (p.empty()) { append_log("Select an .ipsw file first via Browse..."); return 0; }
+            idevice::IpswManifestInfo m{};
+            idevice_status_t st = idevice::IpswRestoreManager::inspect_ipsw(p, m);
+            if (st == IDEVICE_OK) {
+                append_log("IPSW Manifest: " + m.product_type + " | iOS " + m.product_version +
+                           " (" + m.build_version + ") | entries=" + std::to_string(m.entry_count) +
+                           " | size=" + std::to_string(m.archive_size_bytes) + " B");
+            } else {
+                append_log("IPSW inspection failed: " + std::string(idevice_status_str(st)));
+            }
+            return 0;
+        }
+        case IDC_BTN_CHECK_UPDATE: {
+            const auto* dev = get_selected_device();
+            if (!dev || dev->mode != IDEVICE_MODE_NORMAL) { append_log("Select a Normal-mode device to check for iOS updates."); return 0; }
+            auto ctx = g_app.ctx;
+            uint32_t dev_id = dev->device_id;
+            run_async_task("Check iOS Update", [ctx, dev_id]() {
+                auto sess = ctx->open_mux(dev_id);
+                std::string ptype = "iPhone15,2", pver = "17.5";
+                if (sess) {
+                    if (auto ld = idevice::LockdownClient::connect(sess)) {
+                        idevice::LockdownDeviceInfo di{};
+                        if (ld->get_device_info(di) == IDEVICE_OK) {
+                            if (!di.product_type.empty()) ptype = di.product_type;
+                            if (!di.product_version.empty()) pver = di.product_version;
+                        }
+                    }
+                }
+                auto u = idevice::IpswRestoreManager::check_for_update(ptype, pver);
+                post_progress(100, "Update check complete");
+                post_log("iOS Update Check (" + u.product_type + "): current=" + u.current_version +
+                         " | latest=" + u.latest_version + " (" + u.latest_build + ") -> " +
+                         (u.update_available ? "UPDATE AVAILABLE" : "Up to date"));
+            });
+            return 0;
+        }
+        case IDC_BTN_RESTORE_IPSW: {
+            const auto* dev = get_selected_device();
+            if (!dev) { append_log("Select a device (Normal / Recovery / DFU) to update or restore."); return 0; }
+            std::string ipsw = get_ctrl_text(IDC_EDIT_IPSW_PATH);
+            if (ipsw.empty()) { append_log("Choose an .ipsw file via Browse... first."); return 0; }
+            auto ctx = g_app.ctx;
+            uint32_t dev_id = dev->device_id;
+            run_async_task("IPSW Update / Restore", [ctx, dev_id, ipsw]() {
+                idevice_status_t st = idevice::IpswRestoreManager::restore_or_update(
+                    ctx, dev_id, ipsw, true, [](int pct, const std::string& stage) {
+                        post_progress(pct, stage);
+                        post_log("[IPSW " + std::to_string(pct) + "%] " + stage);
+                    });
+                post_progress(st == IDEVICE_OK ? 100 : 0, st == IDEVICE_OK ? "IPSW Update complete" : "IPSW Restore failed");
+                post_log("IPSW Update/Restore -> " + std::string(idevice_status_str(st)));
+            });
+            return 0;
+        }
         case IDC_BTN_CLEAR_LOG:
             SetDlgItemTextA(hwnd, IDC_EDIT_LOG, "");
             return 0;
@@ -1851,6 +2570,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR lpCmdLine, int nCmdShow) {
     init_dpi_awareness();
     if (lpCmdLine) {
         if (std::strstr(lpCmdLine, "--mock") != nullptr) g_app.use_mock = true;
+        if (std::strstr(lpCmdLine, "--tray") != nullptr) g_app.start_in_tray = true;
         if (const char* t = std::strstr(lpCmdLine, "--tab ")) {
             int idx = std::atoi(t + 6);
             if (idx >= 0 && idx < kNumTabs) g_app.initial_tab = idx;
@@ -1878,14 +2598,14 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR lpCmdLine, int nCmdShow) {
 
     HWND hwnd = CreateWindowExA(
         0, "CiderBusMainWnd",
-        "CiderBus v1.3.0 - Apple Mobile Device Driver & USBMux Control Center",
+        "CiderBus v1.4.0 - Apple Mobile Device Driver & iTunes Parity Control Center",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
-        CW_USEDEFAULT, CW_USEDEFAULT, 842, 686,
+        CW_USEDEFAULT, CW_USEDEFAULT, 848, 720,
         nullptr, nullptr, hInst, nullptr);
 
     if (!hwnd) return 1;
 
-    ShowWindow(hwnd, nCmdShow);
+    ShowWindow(hwnd, g_app.start_in_tray ? SW_HIDE : nCmdShow);
     UpdateWindow(hwnd);
 
     MSG msg{};

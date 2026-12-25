@@ -1,0 +1,4 @@
+d5ab26958df73af3b1302eb377eea256d421f5913c9bdc7823dc779ccc434bb9  installer/CiderBus-1.4.0-xp-x86-x64-setup.exe
+bb3045993a6a0c513856da1d5b87259569ab81c7b4993d2b8106e93cf05cde1f  installer/CiderBus-1.4.0-x86-x64-setup.exe
+bf81f9fab920673d67c94aa08de94dbb35f7a90583433ad03e3a72d0f1fb495e  CiderBus-1.4.0-release-bundle.zip
+4954632caee771d4a2841c8bc622b781e46722e9049e2f3bc48bb600dfa4a9fc  CiderBus-1.4.0-source.zip

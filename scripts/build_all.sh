@@ -63,7 +63,7 @@ sign_pe() {
         -certs dist/certs/usbaapl_oss_test.pem \
         -key   dist/certs/usbaapl_oss_test.key \
         -h sha256 \
-        -n "CiderBus v1.3.0 - Apple Mobile Device USB Driver & Explorer Shell (Windows XP+)" \
+        -n "CiderBus v1.4.0 - Apple Mobile Device USB Driver & Explorer Shell (Windows XP+)" \
         -in "$target" -out "$tmp" >/dev/null
     mv "$tmp" "$target"
 }
@@ -91,18 +91,18 @@ if command -v openssl >/dev/null && command -v osslsigncode >/dev/null; then
     sign_pe dist/win-x64/bin/CiderBusGUI.exe
 fi
 
-echo "==> [6/6] Building CiderBus v1.3.0 Inno Setup installers (XP 5.6.1 & Modern 6.x)..."
+echo "==> [6/6] Building CiderBus v1.4.0 Inno Setup installers (XP 5.6.1 & Modern 6.x)..."
 if [[ -n "${ISCC_XP_CMD:-}" ]]; then
     $ISCC_XP_CMD /Q installer/idevice_driver_xp.iss
     if command -v osslsigncode >/dev/null && [[ -f dist/certs/usbaapl_oss_test.key ]]; then
-        sign_pe dist/installer/CiderBus-1.3.0-xp-x86-x64-setup.exe
+        sign_pe dist/installer/CiderBus-1.4.0-xp-x86-x64-setup.exe
     fi
 fi
 if [[ -n "${ISCC_CMD:-}" ]]; then
     $ISCC_CMD /Q installer/idevice_driver.iss
     if command -v osslsigncode >/dev/null && [[ -f dist/certs/usbaapl_oss_test.key ]]; then
-        sign_pe dist/installer/CiderBus-1.3.0-x86-x64-setup.exe
+        sign_pe dist/installer/CiderBus-1.4.0-x86-x64-setup.exe
     fi
 fi
 
-echo "Done. All CiderBus v1.3.0 XP-compatible x86/x64 binaries, GUI, Explorer Shell DLL, WDM .sys drivers, and installers staged under $ROOT_DIR/dist/"
+echo "Done. All CiderBus v1.4.0 XP-compatible x86/x64 binaries, GUI, Explorer Shell DLL, WDM .sys drivers, and installers staged under $ROOT_DIR/dist/"

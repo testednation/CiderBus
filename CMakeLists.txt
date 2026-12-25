@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ciderbus VERSION 1.3.0 LANGUAGES C CXX)
+project(ciderbus VERSION 1.4.0 LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -75,6 +75,9 @@ set(IDEVICE_CORE_SOURCES
     src/protocol/tls_session.cpp
     src/protocol/lockdown.cpp
     src/protocol/afc.cpp
+    src/protocol/media_sync.cpp
+    src/protocol/ipsw_restore.cpp
+    src/protocol/itunes_admin.cpp
     src/protocol/mobilebackup2.cpp
     src/protocol/house_arrest.cpp
     src/protocol/screenshotr.cpp
@@ -181,7 +184,7 @@ else()
     add_executable(idevice-usbmuxd src/daemon/main.cpp)
 endif()
 target_include_directories(idevice-usbmuxd PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
-target_link_libraries(idevice-usbmuxd PRIVATE idevice_driver $<$<BOOL:${WIN32}>:advapi32;secur32;crypt32;ws2_32>)
+target_link_libraries(idevice-usbmuxd PRIVATE idevice_driver $<$<BOOL:${WIN32}>:advapi32;shell32;secur32;crypt32;ws2_32>)
 if(WIN32)
     target_compile_definitions(idevice-usbmuxd PRIVATE _WIN32_WINNT=0x0501 WINVER=0x0501)
 endif()
@@ -189,7 +192,7 @@ if(MINGW)
     target_link_options(idevice-usbmuxd PRIVATE ${IDEVICE_WINXP_EXE_FLAGS})
 endif()
 
-# Native Windows XP SP3 - Windows 11 Win32 Tabbed GUI & Explorer Shell Namespace Extension v2
+# Native Windows XP SP3 - Windows 11 Win32 Tabbed GUI & Explorer Shell Namespace Extension v3
 if(WIN32)
     if(MINGW)
         add_executable(CiderBusGUI WIN32 src/gui/ciderbus_gui.cpp resources/ciderbus_gui.rc $<TARGET_OBJECTS:idevice_winxp_compat>)
@@ -264,6 +267,7 @@ if(IDEVICE_BUILD_TESTS)
     idevice_add_test(test_v11_fixes          tests/test_v11_fixes.cpp)
     idevice_add_test(test_v12_features       tests/test_v12_features.cpp)
     idevice_add_test(test_v13_features       tests/test_v13_features.cpp)
+    idevice_add_test(test_v14_features       tests/test_v14_features.cpp)
 
     if(WIN32)
         idevice_add_test(test_shell_namespace tests/test_shell_namespace.cpp)

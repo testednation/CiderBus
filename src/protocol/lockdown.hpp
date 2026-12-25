@@ -89,6 +89,11 @@ public:
         std::string_view key,
         PlistValue& out_value,
         uint32_t timeout_ms = 5000);
+    idevice_status_t set_value(
+        std::string_view domain,
+        std::string_view key,
+        const PlistValue& value,
+        uint32_t timeout_ms = 5000);
 
     idevice_status_t get_device_info(LockdownDeviceInfo& out_info, uint32_t timeout_ms = 5000);
     idevice_status_t get_battery_info(BatteryInfo& out_battery, uint32_t timeout_ms = 5000);

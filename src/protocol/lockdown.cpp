@@ -199,6 +199,25 @@ idevice_status_t LockdownClient::get_value(
     return IDEVICE_OK;
 }
 
+idevice_status_t LockdownClient::set_value(
+    std::string_view domain,
+    std::string_view key,
+    const PlistValue& value,
+    uint32_t timeout_ms)
+{
+    PlistDict req;
+    req["Label"]   = "CiderBus";
+    req["Request"] = "SetValue";
+    if (!domain.empty()) req["Domain"] = std::string(domain);
+    if (!key.empty())    req["Key"]    = std::string(key);
+    req["Value"] = value;
+
+    PlistValue resp;
+    idevice_status_t st = rpc_dict(req, resp, timeout_ms);
+    if (st != IDEVICE_OK) return st;
+    return resp.find("Error") ? IDEVICE_ERR_PROTOCOL : IDEVICE_OK;
+}
+
 idevice_status_t LockdownClient::get_device_info(LockdownDeviceInfo& out_info, uint32_t timeout_ms) {
     out_info = {};
     const std::pair<const char*, std::string*> fields[] = {

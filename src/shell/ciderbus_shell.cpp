@@ -1375,6 +1375,12 @@ private:
                     PIDL_KIND_AFC_DIR, static_cast<uint8_t>(IDEVICE_MODE_NORMAL),
                     device_id_, 0, "Photos (DCIM)", "/DCIM"));
                 out.push_back(create_ciderbus_pidl(
+                    PIDL_KIND_AFC_DIR, static_cast<uint8_t>(IDEVICE_MODE_NORMAL),
+                    device_id_, 0, "Music & Media", "/iTunes_Control/Music"));
+                out.push_back(create_ciderbus_pidl(
+                    PIDL_KIND_AFC_DIR, static_cast<uint8_t>(IDEVICE_MODE_NORMAL),
+                    device_id_, 0, "Ringtones", "/iTunes_Control/Ringtones"));
+                out.push_back(create_ciderbus_pidl(
                     PIDL_KIND_VIRTUAL_DIR, static_cast<uint8_t>(IDEVICE_MODE_NORMAL),
                     device_id_, 0, "App Documents (HouseArrest)", "@apps"));
                 out.push_back(create_ciderbus_pidl(
@@ -1507,7 +1513,7 @@ bool register_under_root(HKEY classes_root, HKEY ns_root, const std::string& dll
 
     if (!reg_set_str(classes_root, clsid_base.c_str(), nullptr, CIDERBUS_SHELL_NAME)) return false;
     reg_set_str(classes_root, clsid_base.c_str(), "InfoTip",
-                "Browse Apple iOS devices, Photos, App Documents, Crash Logs & AFC via CiderBus v1.3.0");
+                "Browse Apple iOS devices, Photos, Music, Ringtones, App Documents, Crash Logs & AFC via CiderBus v1.4.0");
     reg_set_str(classes_root, def_icon.c_str(), nullptr, icon_val.c_str());
     reg_set_str(classes_root, inproc.c_str(), nullptr, dll_path.c_str());
     reg_set_str(classes_root, inproc.c_str(), "ThreadingModel", "Apartment");
@@ -1522,6 +1528,30 @@ bool register_under_root(HKEY classes_root, HKEY ns_root, const std::string& dll
     reg_set_str(ns_root,
                 "Software\\Microsoft\\Windows\\CurrentVersion\\Shell Extensions\\Approved",
                 CIDERBUS_SHELL_CLSID_STR, CIDERBUS_SHELL_NAME);
+
+    /* Windows AutoPlay Handler (XP SP3 - Win 11): open CiderBus directly in Windows Explorer */
+    const std::string explorer_cmd =
+        std::string("explorer.exe ::{20D04FE0-3AEA-1069-A2D8-08002B30309D}\\::") +
+        CIDERBUS_SHELL_CLSID_STR;
+    reg_set_str(classes_root, "CiderBus.AutoPlay", nullptr, "CiderBus Apple Device AutoPlay");
+    reg_set_str(classes_root, "CiderBus.AutoPlay\\DefaultIcon", nullptr, icon_val.c_str());
+    reg_set_str(classes_root, "CiderBus.AutoPlay\\shell\\open", nullptr, "Browse iDevice with CiderBus");
+    reg_set_str(classes_root, "CiderBus.AutoPlay\\shell\\open\\command", nullptr, explorer_cmd.c_str());
+
+    const char* ap_handler =
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\AutoplayHandlers\\Handlers\\CiderBusOpenExplorerHandler";
+    reg_set_str(ns_root, ap_handler, "Action", "Browse iDevice in Windows Explorer");
+    reg_set_str(ns_root, ap_handler, "Provider", "CiderBus");
+    reg_set_str(ns_root, ap_handler, "DefaultIcon", icon_val.c_str());
+    reg_set_str(ns_root, ap_handler, "InvokeProgID", "CiderBus.AutoPlay");
+    reg_set_str(ns_root, ap_handler, "InvokeVerb", "open");
+
+    reg_set_str(ns_root,
+                "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\AutoplayHandlers\\EventHandlers\\ShowPicturesOnArrival",
+                "CiderBusOpenExplorerHandler", "");
+    reg_set_str(ns_root,
+                "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\AutoplayHandlers\\EventHandlers\\DeviceArrival",
+                "CiderBusOpenExplorerHandler", "");
     return true;
 }
 
@@ -1583,11 +1613,17 @@ STDAPI DllUnregisterServer(void) {
     const std::string ns_key =
         std::string("Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\MyComputer\\NameSpace\\") +
         CIDERBUS_SHELL_CLSID_STR;
+    const char* ap_handler =
+        "Software\\Microsoft\\Windows\\CurrentVersion\\Explorer\\AutoplayHandlers\\Handlers\\CiderBusOpenExplorerHandler";
 
     reg_delete_key_recursive(HKEY_CLASSES_ROOT, clsid_base.c_str());
+    reg_delete_key_recursive(HKEY_CLASSES_ROOT, "CiderBus.AutoPlay");
     reg_delete_key_recursive(HKEY_LOCAL_MACHINE, ns_key.c_str());
+    reg_delete_key_recursive(HKEY_LOCAL_MACHINE, ap_handler);
     reg_delete_key_recursive(HKEY_CURRENT_USER, hkcu_clsid.c_str());
+    reg_delete_key_recursive(HKEY_CURRENT_USER, "Software\\Classes\\CiderBus.AutoPlay");
     reg_delete_key_recursive(HKEY_CURRENT_USER, ns_key.c_str());
+    reg_delete_key_recursive(HKEY_CURRENT_USER, ap_handler);
 
     SHChangeNotify(SHCNE_ASSOCCHANGED, SHCNF_IDLIST, nullptr, nullptr);
     return S_OK;

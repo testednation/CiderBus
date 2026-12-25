@@ -477,11 +477,15 @@ MockTcpServiceHandler MockUsbTransport::make_lockdownd_handler(
         std::mutex mu;
         std::set<std::string> paired_hosts;
         uint32_t next_session = 1;
+        std::string device_name;
+        std::string activation_state = "Activated";
+        bool wifi_sync_enabled = true;
+        bool backup_encrypted  = false;
     };
     auto state = std::make_shared<LockState>();
+    state->device_name = std::move(device_name);
 
-    return [device_name = std::move(device_name),
-            product_type = std::move(product_type),
+    return [product_type = std::move(product_type),
             product_version = std::move(product_version),
             udid = std::move(udid),
             on_enter_recovery = std::move(on_enter_recovery),
@@ -586,6 +590,7 @@ MockTcpServiceHandler MockUsbTransport::make_lockdownd_handler(
             else if (svc == "com.apple.instruments.remoteserver")     port = 62088;
             else if (svc == "com.apple.misagent")                     port = 62089;
             else if (svc == "com.apple.dt.simulatelocation")          port = 62090;
+            else if (svc == "com.apple.mobilesync")                   port = 62091;
 
             PlistDict resp;
             resp["Request"] = "StartService";
@@ -596,6 +601,26 @@ MockTcpServiceHandler MockUsbTransport::make_lockdownd_handler(
                 resp["Port"]             = static_cast<int64_t>(port);
                 resp["EnableServiceSSL"] = false;
             }
+            return wrap_plist(PlistValue(std::move(resp)));
+        }
+
+        if (r == "SetValue") {
+            std::string domain, key;
+            if (auto* d = parsed->find("Domain"); d && d->as_string()) domain = *d->as_string();
+            if (auto* k = parsed->find("Key"); k && k->as_string()) key = *k->as_string();
+            const auto* val = parsed->find("Value");
+            {
+                std::lock_guard<std::mutex> lk(state->mu);
+                if (key == "DeviceName" && val && val->as_string()) state->device_name = *val->as_string();
+                else if (key == "ActivationState" && val && val->as_string()) state->activation_state = *val->as_string();
+                else if (domain == "com.apple.mobile.wireless_lockdown" && key == "EnableWifiConnections" && val && val->as_bool()) {
+                    state->wifi_sync_enabled = *val->as_bool();
+                } else if (domain == "com.apple.mobile.backup" && key == "WillEncrypt" && val && val->as_bool()) {
+                    state->backup_encrypted = *val->as_bool();
+                }
+            }
+            PlistDict resp;
+            resp["Request"] = "SetValue";
             return wrap_plist(PlistValue(std::move(resp)));
         }
 
@@ -619,8 +644,24 @@ MockTcpServiceHandler MockUsbTransport::make_lockdownd_handler(
                 resp["Value"] = PlistValue(std::move(bat));
                 return wrap_plist(PlistValue(std::move(resp)));
             }
+            if (domain == "com.apple.mobile.wireless_lockdown" && key == "EnableWifiConnections") {
+                std::lock_guard<std::mutex> lk(state->mu);
+                resp["Value"] = state->wifi_sync_enabled;
+                return wrap_plist(PlistValue(std::move(resp)));
+            }
+            if (domain == "com.apple.mobile.backup" && key == "WillEncrypt") {
+                std::lock_guard<std::mutex> lk(state->mu);
+                resp["Value"] = state->backup_encrypted;
+                return wrap_plist(PlistValue(std::move(resp)));
+            }
 
-            if (key == "DeviceName")           resp["Value"] = device_name;
+            if (key == "DeviceName") {
+                std::lock_guard<std::mutex> lk(state->mu);
+                resp["Value"] = state->device_name;
+            } else if (key == "ActivationState") {
+                std::lock_guard<std::mutex> lk(state->mu);
+                resp["Value"] = state->activation_state;
+            }
             else if (key == "ProductType")     resp["Value"] = product_type;
             else if (key == "ProductVersion")  resp["Value"] = product_version;
             else if (key == "BuildVersion")    resp["Value"] = "22C150";
@@ -655,20 +696,27 @@ MockTcpServiceHandler MockUsbTransport::make_afc_handler() {
         std::vector<uint8_t> rx_buf;
 
         AfcState() {
-            fs["/"]                    = {true, {}};
-            fs["/DCIM"]                = {true, {}};
-            fs["/DCIM/100APPLE"]       = {true, {}};
-            fs["/Downloads"]           = {true, {}};
-            fs["/Books"]               = {true, {}};
-            fs["/Recordings"]          = {true, {}};
+            fs["/"]                         = {true, {}};
+            fs["/DCIM"]                     = {true, {}};
+            fs["/DCIM/100APPLE"]            = {true, {}};
+            fs["/Downloads"]                = {true, {}};
+            fs["/Books"]                    = {true, {}};
+            fs["/Recordings"]               = {true, {}};
+            fs["/iTunes_Control"]           = {true, {}};
+            fs["/iTunes_Control/iTunes"]    = {true, {}};
+            fs["/iTunes_Control/Music"]     = {true, {}};
+            fs["/iTunes_Control/Music/F00"] = {true, {}};
+            fs["/iTunes_Control/Ringtones"] = {true, {}};
 
             const std::string img1 = "\xFF\xD8\xFF\xE0" "JFIF_CIDERBUS_MOCK_PHOTO_0001_DATA";
             fs["/DCIM/100APPLE/IMG_0001.JPG"] = {false, std::vector<uint8_t>(img1.begin(), img1.end())};
             fs["/DCIM/100APPLE/IMG_0002.PNG"] = {false, ScreenshotClient::make_demo_png(96, 96)};
-            const std::string welcome = "Welcome to CiderBus v1.3.0 AFC Virtual Storage!\r\nSupports Windows XP SP3 through Windows 11.\r\n";
+            const std::string welcome = "Welcome to CiderBus v1.4.0 AFC Virtual Storage!\r\nSupports Windows XP SP3 through Windows 11.\r\n";
             fs["/Downloads/CiderBus_Welcome.txt"] = {false, std::vector<uint8_t>(welcome.begin(), welcome.end())};
-            const std::string guide = "CiderBus v1.3.0 Explorer Shell Namespace & AFC Guide\r\n";
+            const std::string guide = "CiderBus v1.4.0 Explorer Shell Namespace & iTunes Sync Guide\r\n";
             fs["/Books/CiderBus_Guide.txt"] = {false, std::vector<uint8_t>(guide.begin(), guide.end())};
+            const std::string rt = "M4R_CIDERBUS_CHIME_RINGTONE_DEMO";
+            fs["/iTunes_Control/Ringtones/CiderChime.m4r"] = {false, std::vector<uint8_t>(rt.begin(), rt.end())};
         }
 
         static std::string norm_path(std::string p) {
@@ -1538,6 +1586,52 @@ MockTcpServiceHandler MockUsbTransport::make_location_simulator_handler() {
     };
 }
 
+MockTcpServiceHandler MockUsbTransport::make_mobilesync_handler() {
+    auto wrap_plist = [](const PlistValue& v) {
+        std::string xml = plist_to_xml(v);
+        std::vector<uint8_t> out(4 + xml.size());
+        uint32_t n = static_cast<uint32_t>(xml.size());
+        out[0] = static_cast<uint8_t>((n >> 24) & 0xFFu);
+        out[1] = static_cast<uint8_t>((n >> 16) & 0xFFu);
+        out[2] = static_cast<uint8_t>((n >> 8) & 0xFFu);
+        out[3] = static_cast<uint8_t>(n & 0xFFu);
+        std::memcpy(out.data() + 4, xml.data(), xml.size());
+        return out;
+    };
+    return [wrap_plist](std::span<const uint8_t> req) -> std::vector<uint8_t> {
+        if (req.size() <= 4) return {};
+        auto parsed = plist_parse(req.subspan(4));
+        if (!parsed || !parsed->is_array() || parsed->as_array()->size() < 2) return {};
+        std::string dc = (*parsed->as_array())[1].to_display_string();
+        PlistArray recs;
+        if (dc == "com.apple.Contacts") {
+            PlistDict c1;
+            c1["UID"] = "contact-001"; c1["FullName"] = "Ada Lovelace";
+            c1["Phone"] = "+1-555-0142"; c1["Email"] = "ada@ciderbus.local"; c1["Org"] = "Analytical Engine Labs";
+            recs.emplace_back(std::move(c1));
+            PlistDict c2;
+            c2["UID"] = "contact-002"; c2["FullName"] = "Grace Hopper";
+            c2["Phone"] = "+1-555-0199"; c2["Email"] = "grace@ciderbus.local"; c2["Org"] = "COBOL Systems";
+            recs.emplace_back(std::move(c2));
+        } else if (dc == "com.apple.Calendars") {
+            PlistDict e1;
+            e1["UID"] = "cal-001"; e1["Summary"] = "CiderBus v1.4.0 Release Sync";
+            e1["Start"] = "20261225T150000Z"; e1["End"] = "20261225T160000Z"; e1["Location"] = "Cupertino / Toronto";
+            recs.emplace_back(std::move(e1));
+        } else if (dc == "com.apple.Notes") {
+            PlistDict n1;
+            n1["UID"] = "note-001"; n1["Title"] = "CiderBus Sync Checklist";
+            n1["Body"] = "Music, Photos, Ringtones, Books, Contacts, Calendars, Backups & Explorer Auto-Open!";
+            n1["Modified"] = "2026-12-25T14:59:00Z";
+            recs.emplace_back(std::move(n1));
+        }
+        PlistDict resp;
+        resp["DataClass"] = dc;
+        resp["Records"]   = PlistValue(std::move(recs));
+        return wrap_plist(PlistValue(std::move(resp)));
+    };
+}
+
 void MockUsbTransport::attach_v12_services(
     MockDeviceConfig& cfg,
     std::string device_name,
@@ -1559,6 +1653,7 @@ void MockUsbTransport::attach_v12_services(
     cfg.tcp_services[62088] = make_process_inspector_handler();
     cfg.tcp_services[62089] = make_profile_manager_handler();
     cfg.tcp_services[62090] = make_location_simulator_handler();
+    cfg.tcp_services[62091] = make_mobilesync_handler();
     cfg.tcp_services[22] = [](std::span<const uint8_t> req) {
         std::string resp = "SSH-2.0-OpenSSH_CiderBusMock\r\n" +
                            std::string(reinterpret_cast<const char*>(req.data()), req.size());

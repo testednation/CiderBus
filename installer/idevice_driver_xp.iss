@@ -5,7 +5,7 @@
 ;
 
 #define MyAppName      "CiderBus (XP+)"
-#define MyAppVersion   "1.3.0"
+#define MyAppVersion   "1.4.0"
 #define MyAppPublisher "CiderBus Project"
 #define MyAppExeName   "idevice-usbmuxd.exe"
 #define MyGuiExeName   "CiderBusGUI.exe"
@@ -55,9 +55,13 @@ Name: "sdk\x64"; Description: "64-bit (x64) Libraries & DLL (Windows XP x64+)"; 
 [Tasks]
 Name: "desktopicon";    Description: "Create a Desktop shortcut for CiderBus Control Center"; GroupDescription: "Shortcuts:"
 Name: "addpath";        Description: "Add {app}\bin to the system PATH environment variable"; GroupDescription: "System Integration:"
-Name: "registershell";  Description: "Embed 'CiderBus Apple Devices' inside Windows Explorer (My Computer)"; GroupDescription: "System Integration:"
+Name: "registershell";  Description: "Embed 'CiderBus Apple Devices' inside Windows Explorer (My Computer) & AutoPlay"; GroupDescription: "System Integration:"
+Name: "autostart";      Description: "Start CiderBus Tray Agent on Windows login (auto-detect, notify & open Explorer)"; GroupDescription: "System Integration:"
 Name: "installservice"; Description: "Register & start AppleMobileDeviceOSS Windows Service (port 27015)"; GroupDescription: "System Integration:"; Flags: unchecked
 Name: "installdriver";  Description: "Install Apple Mobile Device OSS USB Driver (XP INF / pnputil)"; GroupDescription: "Driver Installation:"; Components: driver; Flags: unchecked
+
+[Registry]
+Root: HKCU; Subkey: "Software\Microsoft\Windows\CurrentVersion\Run"; ValueType: string; ValueName: "CiderBusTray"; ValueData: """{app}\bin\{#MyGuiExeName}"" --tray"; Flags: uninsdeletevalue; Tasks: autostart
 
 [Files]
 ; --- Native x64 Runtime (Windows XP x64 through Windows 11 x64) ---
