@@ -4,87 +4,84 @@
 
 # CiderBus
 
-**Open-Source Apple Mobile Device USB Driver, USBMux Stack, Explorer Shell v3.1, 1:1 iTunes Parity & Pro Tools Suite**
+**Open-Source Apple Mobile Device USB Driver, USBMux Stack, Explorer Shell v3.1, 1:1 iTunes Parity, Pro Tools & 3u Toolbox Suite**
 
-[![Version](https://img.shields.io/badge/version-1.5.0-c85a17?style=flat-square)](https://github.com/testednation/CiderBus/releases/tag/v1.5.0)
-[![Windows](https://img.shields.io/badge/Windows-XP%20SP3%20%E2%80%93%2011%20(x86%2Fx64)-0078D6?style=flat-square&logo=windows)](https://github.com/testednation/CiderBus/releases/tag/v1.5.0)
+[![Version](https://img.shields.io/badge/version-1.6.0-c85a17?style=flat-square)](https://github.com/testednation/CiderBus/releases/tag/v1.6.0)
+[![Windows](https://img.shields.io/badge/Windows-XP%20SP3%20%E2%80%93%2011%20(x86%2Fx64)-0078D6?style=flat-square&logo=windows)](https://github.com/testednation/CiderBus/releases/tag/v1.6.0)
 [![POSIX](https://img.shields.io/badge/Linux%20%26%20macOS-C11%20%2F%20C%2B%2B20-2E7D32?style=flat-square)](https://github.com/testednation/CiderBus)
-[![CI](https://img.shields.io/github/actions/workflow/status/testednation/CiderBus/ci.yml?style=flat-square&label=CI)](.github/workflows/ci.yml)
+[![CI](https://img.shields.io/github/actions/workflow/status/testednation/CiderBus/ci.yml?style=flat-square&label=CI)](.github.workflows/ci.yml)
 [![License: MIT](https://img.shields.io/badge/License-MIT-blue?style=flat-square)](installer/LICENSE.txt)
 
-*A clean-room C11 / C++20 replacement for iTunes' Apple Mobile Device Driver (`usbaapl.sys` / `usbaapl64.sys`), `AppleMobileDeviceService`, and full iTunes device management — featuring **instant USB auto-detection**, **native Tray notifications**, **automatic Windows Explorer launch**, **1:1 iTunes parity**, and **14 zero-dependency Pro Tools** (Battery 80% Health Forecast, USB-PD Charger & Cable Auditor, Printable HTML/JSON Hardware Inspection Report, RFC 4918 WebDAV Virtual Drive Mounting `I:`, Transparent HEIC → JPEG & MOV → MP4 Auto-Conversion, Live Screen Mirroring & MJPEG AVI Recorder, Pure-C++ FIPS 180-4 SHA-256 / PBKDF2 / AES-256-CTR Encrypted Backup Decryptor + SMS/iMessage/Calls/Safari Extractor, Scheduled Auto-Backups with Retention, Device-to-Device Migration, Ringtone Trimmer & `.m4r` Creator, Multi-Device Parallel Fleet Runner, IPSW Signed Catalog + SHSH2 Blob Saver, USB Reverse-Tethering Proxy Bridge, and Signed Self-Update Verifier) inside an **8-tab Win32 Control Center** supporting **Windows XP SP3 through Windows 11**, plus **Linux & macOS**.*
+*A clean-room, zero-telemetry C11 / C++20 replacement for iTunes' Apple Mobile Device Driver (`usbaapl.sys` / `usbaapl64.sys`), `AppleMobileDeviceService`, iTunes device management, and **3uTools** — featuring **instant USB auto-detection**, **Explorer Shell v3.1 (auto HEIC → JPG & MOV → MP4)**, **RFC 4918 WebDAV Virtual Drive (`I:`)**, **1:1 iTunes parity**, **14 Pro Tools**, and **13 clean-room 3u Toolbox utilities** (Offline 0–100 Component Authenticity Scorecard, Repair-Shop Hardware QC Checklist, SpringBoard Icon Layout Manager, Remote Accessibility Controller, Power/Erase/Batch-Activate, Junk & Cache Cleaner, Smart Flash Modes + Multi-Flash + Bootloop/DFU Rescue, GPX Route Simulator, Carrier `.ipcc` Updater, 90-Day OTA Blocker, Contact Deduplicator / `.m4b` Audiobooks / Photo Compressor, Jailbroken AFC2 Root + USB SSH Tunnel, and Local Offline IPA Re-Signer) inside a **9-tab Win32 Control Center** supporting **Windows XP SP3 through Windows 11**, plus **Linux & macOS**.*
 
-[Downloads](#downloads) · [What's New in v1.5.0](#whats-new-in-v150) · [1:1 iTunes Parity Matrix](#11-itunes-feature-parity-matrix) · [Architecture](#architecture) · [CLI Reference](#cli-reference) · [Building](#building-from-source)
+[Downloads](#downloads) · [What's New in v1.6.0](#whats-new-in-v160-3u-toolbox-suite) · [Feature Parity Matrix](#feature-parity-matrix) · [Architecture](#architecture) · [CLI Reference](#cli-reference) · [Building](#building-from-source)
 
 </div>
 
 ---
 
 <div align="center">
-  <img src="dist/installer/ciderbus_gui_xp_screenshot.png" alt="CiderBus v1.5.0 8-Tab Control Center GUI & Pro Tools on Windows XP" width="840" />
+  <img src="dist/installer/ciderbus_gui_xp_screenshot.png" alt="CiderBus v1.6.0 9-Tab Control Center GUI & 3u Toolbox on Windows XP" width="840" />
   <br />
-  <sub><em>CiderBus v1.5.0 8-tab Win32 Control Center showcasing the new Pro Tools tab, Auto-Detect Notify/Explorer toolbar, and segmented GDI Storage Capacity Bar running natively on Windows XP (x86 Subsystem 5.01)</em></sub>
+  <sub><em>CiderBus v1.6.0 9-tab Win32 Control Center showcasing the new 3u Toolbox tab, Auto-Detect Notify/Explorer toolbar, and segmented GDI Storage Capacity Bar running natively on Windows XP (x86 Subsystem 5.01)</em></sub>
 </div>
 
 ---
 
 ## Downloads
 
-Prebuilt, SHA-256 Authenticode test-signed Windows installers and portable bundles are published on the [GitHub Releases](https://github.com/testednation/CiderBus/releases/tag/v1.5.0) page:
+Prebuilt, SHA-256 Authenticode test-signed Windows installers and portable bundles are published on the [GitHub Releases](https://github.com/testednation/CiderBus/releases/tag/v1.6.0) page:
 
 | Package | Target OS | Contents | Download |
 | :--- | :--- | :--- | :--- |
-| **XP & Legacy Installer** | Windows XP SP3 – Windows 11 (x86/x64) | Inno Setup 5.6.1, `usbaapl_oss.sys`, `CiderBusShell.dll` v3.1 (Auto HEIC→JPG) + AutoPlay, `CiderBusGUI.exe` (8-tab Pro Tools + optional Tray Auto-Start), `idevice-usbmuxd.exe`, `idevice_driver.dll` | [CiderBus-1.5.0-xp-x86-x64-setup.exe](https://github.com/testednation/CiderBus/raw/main/dist/installer/CiderBus-1.5.0-xp-x86-x64-setup.exe) |
-| **Modern Installer** | Windows 7 – Windows 11 (x86/x64) | Inno Setup 6.2.2, full x86/x64 stack + Explorer Shell v3.1 + AutoPlay + optional Login Tray Agent & Windows Service | [CiderBus-1.5.0-x86-x64-setup.exe](https://github.com/testednation/CiderBus/raw/main/dist/installer/CiderBus-1.5.0-x86-x64-setup.exe) |
-| **Release Bundle (ZIP)** | Windows XP SP3 – Windows 11 (x86/x64) | Portable x86 & x64 binaries, drivers, INFs, installers, icons, and test CA cert | [CiderBus-1.5.0-release-bundle.zip](https://github.com/testednation/CiderBus/raw/main/dist/CiderBus-1.5.0-release-bundle.zip) |
-| **Source Archive (ZIP)** | Windows / Linux / macOS | Complete C11 / C++20 source tree, 12 test suites, bindings, and build scripts | [CiderBus-1.5.0-source.zip](https://github.com/testednation/CiderBus/raw/main/dist/CiderBus-1.5.0-source.zip) |
+| **XP & Legacy Installer** | Windows XP SP3 – Windows 11 (x86/x64) | Inno Setup 5.6.1, `usbaapl_oss.sys`, `CiderBusShell.dll` v3.1 (Auto HEIC→JPG) + AutoPlay, `CiderBusGUI.exe` (9-tab Pro Tools & 3u Toolbox + Tray Agent), `idevice-usbmuxd.exe`, `idevice_driver.dll` | [CiderBus-1.6.0-xp-x86-x64-setup.exe](https://github.com/testednation/CiderBus/raw/main/dist/installer/CiderBus-1.6.0-xp-x86-x64-setup.exe) |
+| **Modern Installer** | Windows 7 – Windows 11 (x86/x64) | Inno Setup 6.2.2, full x86/x64 stack + Explorer Shell v3.1 + AutoPlay + optional Login Tray Agent & Windows Service | [CiderBus-1.6.0-x86-x64-setup.exe](https://github.com/testednation/CiderBus/raw/main/dist/installer/CiderBus-1.6.0-x86-x64-setup.exe) |
+| **Release Bundle (ZIP)** | Windows XP SP3 – Windows 11 (x86/x64) | Portable x86 & x64 binaries, drivers, INFs, installers, icons, and test CA cert | [CiderBus-1.6.0-release-bundle.zip](https://github.com/testednation/CiderBus/raw/main/dist/CiderBus-1.6.0-release-bundle.zip) |
+| **Source Archive (ZIP)** | Windows / Linux / macOS | Complete C11 / C++20 source tree, 13 test suites, bindings, and build scripts | [CiderBus-1.6.0-source.zip](https://github.com/testednation/CiderBus/raw/main/dist/CiderBus-1.6.0-source.zip) |
 
 ---
 
-## What's New in v1.5.0 (14 Pro Tools Suite)
+## What's New in v1.6.0 (3u Toolbox Suite)
 
-### Diagnostics, Battery & Hardware Reporting ([`battery_analytics.cpp`](src/protocol/battery_analytics.cpp))
-1. **Battery Degradation History & 80% Health Forecast**: Appends live GasGauge snapshots (`cycle_count`, `design_mah`, `max_mah`, `health_pct`, voltage, temperature) to CSV and computes linear-regression wear slope (`%/100 cycles`) with estimated cycles and days remaining until 80% service threshold.
-2. **USB-PD / Charger & Cable Wattage Auditor**: Inspects adapter family (`Apple USB-PD`, `Apple 5W/12W`, `Third-Party USB`, `Host USB`), rated wattage, live voltage/current (`mV`/`mA`), measured watts, and charge-health verdict (`Optimal Fast Charge` / `Standard Charge` / `Slow / Check Cable`).
-3. **One-Click Printable Hardware & Authenticity Inspection Report (`HTML` / `JSON`)**: Generates a clean printable inspection certificate combining Lockdown identifiers, Apple factory serial origin decoder, battery health & 80% forecast, charger audit, storage breakdown, activation & MDM supervision status.
+All 13 clean-room 3uTools-inspired utilities run **100% locally offline with zero phone-home telemetry**:
 
-### Explorer, Virtual Drive, Media Transcoding & Mirroring ([`explorer_bridge.cpp`](src/protocol/explorer_bridge.cpp), [`ciderbus_shell.cpp`](src/shell/ciderbus_shell.cpp))
-4. **Virtual Drive Letter Mounting (`I:`) via Embedded RFC 4918 WebDAV Loopback**: Runs a lightweight local AFC-backed WebDAV server (`OPTIONS`, `PROPFIND`, `GET`, `HEAD`, `PUT`, `MKCOL`, `DELETE`) mountable directly as a native drive letter on Windows XP SP3–Windows 11 (`net use I: ...`) or POSIX `davfs2` / Finder.
-5. **Transparent Auto-Convert HEIC → Baseline JPEG & MOV → ISO MP4**: Explorer Shell v3.1 (`CiderBusShell.dll`) automatically transcodes `.heic`/`.heif` photos to `.jpg` and remuxes QuickTime `.mov` (`ftypqt  `) to ISO `.mp4` (`ftypisom`) on drag-out (controlled via `HKCU\Software\CiderBus\AutoConvertHeic`, also available standalone in GUI & CLI).
-6. **Live Screen Mirroring & Pure-C++ RIFF/AVI MJPEG Video Recorder**: Streams live `screenshotr` frames at configurable intervals and writes standard RIFF/AVI MJPEG video files with zero external codecs or FFmpeg dependency.
+### Verification Scorecard & Hardware QC ([`verification_report.cpp`](src/protocol/verification_report.cpp))
+1. **3uTools-Style iDevice Verification Report & 0–100 Authenticity Scorecard (`verify-device`)**: Cross-checks Ex-Factory vs. Live Detected component serials (Storage NAND tier, Mainboard MLB, Battery, Front/Rear Cameras, Touch ID / Face ID `Pearl`, Display, Wi-Fi/BT MACs), decodes Apple Model prefixes (`M` Retail / `F` Refurbished / `N` Replacement / `3` Demo) and Sales Regions (`LL/A`, `C/A`, `B/A`, `J/A`, `CH/A`, `ZD/A`), and exports a printable **0–100 HTML/JSON Scorecard**.
+2. **Repair-Shop Hardware QC Diagnostic Checklist (`hw-qc`)**: Single-click Pass/Fail telemetry audit covering Battery GasGauge, Thermal Sensor, Wi-Fi RSSI, Bluetooth, Cellular IMEI/ICCID, Baseband, NAND SMART health, Biometrics, Cameras, and Activation state.
 
-### Encrypted Backup Vault, Automation & Device Migration ([`backup_vault.cpp`](src/protocol/backup_vault.cpp))
-7. **Encrypted Backup Decryptor & Artifact Extractor (Pure-C++ Crypto)**: Built-in zero-dependency **FIPS 180-4 SHA-256**, **HMAC-SHA256**, **PBKDF2-HMAC-SHA256**, and **FIPS 197 AES-256-CTR** (`CBVK` vault format with tamper/MAC verification) plus extraction of **SMS/iMessage** (HTML & CSV), **Call History** (CSV), **Safari Bookmarks** (Netscape HTML), **Voicemails**, and **Voice Memos**.
-8. **Scheduled Automatic Incremental Backups (USB + Wi-Fi mDNS) & Retention Pruning**: Background scheduler (`AutoBackupScheduler`) running incremental backups across connected Normal-mode devices while pruning oldest snapshots to a configurable `keep_last_n` retention limit.
-9. **Device-to-Device Migration Wizard**: Orchestrates staged media, ringtone, book, photo, and backup transfers between two connected iOS devices with live stage progress reporting.
+### SpringBoard, Accessibility & Maintenance ([`springboard_and_accessibility.cpp`](src/protocol/springboard_and_accessibility.cpp))
+3. **SpringBoard Home Screen Icon Layout Manager (`icons`)**: Connects to `com.apple.springboardservices` to fetch Dock & Home Screen pages (`getIconState`), auto-group loose apps into category folders (`Media`, `Productivity`, `Utilities`, `Apps`), back up/restore layouts across devices (`setIconState`), and download app PNG icons (`getIconPNGData`) & wallpapers.
+4. **One-Click Accessibility Remote Controller (`accessibility`)**: Remotely toggles **AssistiveTouch**, **VoiceOver**, **Zoom**, **SmartInvert**, **ClassicInvert**, **BoldText**, **Grayscale**, and **ReduceTransparency** over USB.
+5. **Device Power, Erase All Data (No Upgrade) & Batch Activate (`power`, `erase-all`, `batch-activate`)**: Remote Reboot/Shutdown/Sleep (`diagnostics_relay`), guarded `ERASE` data obliteration without upgrading iOS (`mobile_obliteration`), and parallel multi-device **Batch Activate + Skip Setup Assistant**.
 
-### Media Creation, Fleet Automation, Firmware & Tethering ([`fleet_and_tools.cpp`](src/protocol/fleet_and_tools.cpp), [`tether_and_updater.cpp`](src/protocol/tether_and_updater.cpp))
-10. **Built-In Ringtone Trimmer & `.m4r` Creator**: Trims 16-bit PCM WAV (with linear fade-in/fade-out, clamped to iOS's 40-second ringtone limit) or audio files into an ISO BMFF `ftypM4A ` `.m4r` container and pushes directly to `/iTunes_Control/Ringtones`.
-11. **Multi-Device Parallel Batch Fleet Runner**: Executes Device Info, Battery Audit, IPA Install, Profile Install, Screenshots, Crash Log ZIP export, Backup, or IPSW Restore concurrently across all connected devices with structured JSON reporting.
-12. **IPSW Signed Firmware Catalog, SHA-256 Verifier & TSS/SHSH2 Blob Saver**: Queries compatible Apple-signed IPSW entries, verifies local `.ipsw` SHA-256 digests, and saves `.shsh2` XML plist tickets with custom generator (`0x1111111111111111`).
-13. **USB Internet Tethering Status & Reverse-Tethering TCP/HTTP Proxy Bridge**: Reports USB NCM tethering status and launches an embedded loopback HTTP `CONNECT` / TCP relay bridge over USBMux.
-14. **Self-Updating Check & Signed `SHA256SUMS.txt` Installer Verifier**: Dynamically probes `wininet.dll` via `LoadLibraryA`/`GetProcAddress` on Windows (zero static import on XP!) to check GitHub Releases and verifies downloaded installers against `SHA256SUMS.txt`.
+### Smart Flash, Toolbox Utilities, AFC2 & Local IPA Signer ([`toolbox_utilities.cpp`](src/protocol/toolbox_utilities.cpp), [`smart_flash_and_advanced.cpp`](src/protocol/smart_flash_and_advanced.cpp))
+6. **Junk & Cache Cleaner (`clean-junk`)**: Scans and safely purges stale AFC cache/temp files (`/PhotoData/Caches`, `/PublicStaging`, temp `/Downloads`) and old Crash Reports, reporting exact bytes freed.
+7. **Smart Flash Modes, Multi-Flash & Bootloop/DFU Rescue Wizard (`smart-flash`, `multi-flash`, `rescue`)**: Explicit **Retain User Data**, **Quick Flash**, and **Anti-Recovery Zero-Fill Erase** profiles, concurrent multi-device flashing with auto-activate, and Recovery/Bootloop Rescue + timed DFU button guide.
+8. **Virtual Location GPX Route & Speed Simulator (`gpx-route`, `gps-presets`)**: Pure-C++ `.gpx` parser, Haversine distance interpolation at selectable speed (Walk / Cycle / Drive), loop playback, and built-in city presets.
+9. **Carrier Bundle (`.ipcc`) Inspector & Updater (`ipcc-inspect`, `ipcc-install`)**: Inspects `.ipcc` ZIP bundles (`Info.plist`/`carrier.plist`) and stages/installs carrier updates over USB.
+10. **Stop iOS OTA Update Blocker / 90-Day Deferral Profile (`ota-block`, `ota-unblock`)**: Generates clean-room Apple `.mobileconfig` deferral profiles (`forceDelayedSoftwareUpdates`) and installs/removes them via `misagent`.
+11. **Contact Deduplicator + `.m4b` Audiobook Sync + Batch Photo Compressor (`dedupe-contacts`, `sync-audiobook`, `compress-photos`)**: Merges duplicate `.vcf` contacts by phone/email/name, pushes `.m4b` audiobooks to `/Books/Audiobooks`, and losslessly strips oversized JPEG metadata / converts HEIC with original archival.
+12. **Jailbroken Root Filesystem (`com.apple.afc2`) & 1-Click USB SSH Tunnel (`afc2-ls`, `ssh-tunnel`)**: Auto-detects `com.apple.afc2`/`afc2d` for `/` browsing on user-jailbroken devices and launches a 1-click USB SSH forwarder (`ssh root@127.0.0.1 -p 2222`).
+13. **Local Offline IPA Certificate Re-Signer (`ipa-resign`)**: Pure-C++ stored-ZIP re-signer embedding user-owned `.mobileprovision` + Bundle ID / Display Name overrides and generating real FIPS 180-4 SHA-256 `_CodeSignature/CodeResources` seals.
 
 ---
 
-## 1:1 iTunes Feature Parity Matrix
+## Feature Parity Matrix
 
-| Capability | CiderBus v1.5.0 Implementation | GUI | CLI | Explorer Shell |
+| Capability | CiderBus v1.6.0 Implementation | GUI | CLI | Explorer Shell |
 | :--- | :--- | :---: | :---: | :---: |
 | **Apple USB Driver & USBMux Service** | `usbaapl_oss.sys` (XP–Win 11) + `MuxDaemon` (:27015 / Unix) + Coexistence Wizard | ✅ | ✅ | ✅ |
 | **Auto-Detect + Notify + Open Explorer** | `WM_DEVICECHANGE` + `HotplugMonitor` + `NIF_INFO` + AutoPlay + `--tray` | ✅ | ✅ (`watch --notify --open-explorer`) | ✅ |
-| **Virtual Drive Letter (`I:`) & Auto HEIC→JPG** | `AfcWebDavServer` (RFC 4918) + `MediaTranscoder` + `CiderBusShell.dll` v3.1 | ✅ | ✅ (`mount-drive`, `convert-heic`, `convert-mov`) | ✅ |
-| **Battery 80% Forecast, Charger Audit & Report** | `BatteryAnalyticsEngine` (CSV regression + USB-PD audit + HTML/JSON report) | ✅ | ✅ (`battery-forecast`, `charger-audit`, `hw-report`) | — |
-| **Live Screen Mirroring & MJPEG AVI Recorder** | `ScreenMirrorSession` + pure-C++ RIFF/AVI MJPEG muxer | ✅ | ✅ (`mirror`) | — |
-| **Encrypted Vault, SMS/Calls/Safari & Auto-Backup** | `BackupVault` (SHA-256/PBKDF2/AES-256-CTR) + `AutoBackupScheduler` | ✅ | ✅ (`vault-encrypt`, `vault-extract`, `auto-backup`) | — |
-| **Device-to-Device Migration & Batch Fleet** | `DeviceMigrationEngine` + parallel `FleetManager` | ✅ | ✅ (`migrate`, `fleet`) | — |
-| **Ringtone Maker (`.m4r`), Media & iTunesDB** | `RingtoneMaker` (PCM trim + fade) + `MediaSyncClient` (`mhbd`/`mhit`) | ✅ | ✅ (`make-ringtone`, `media`, `ringtones`, `books`, `photos`) | ✅ |
-| **Storage Capacity Breakdown Bar** | `MediaSyncClient::get_storage_breakdown` + Owner-drawn GDI segmented bar | ✅ | ✅ (`storage`) | — |
-| **Contacts, Calendars & Notes Sync** | `MobileSyncClient` (`com.apple.mobilesync`) → `.vcf`, `.ics`, JSON | ✅ | ✅ (`contacts`, `calendars`, `notes`) | — |
-| **Device Summary, Rename, Wi-Fi Sync & Activate** | Lockdown + Native TLS/X.509 (`OpenSSL` / Schannel) + mDNS `wifi-scan` | ✅ | ✅ (`info`, `pair`, `rename`, `wifi-sync`, `activate`) | ✅ (`Device Info.txt`) |
-| **IPSW Catalog, SHSH2 Blobs & Restore/DFU** | `FirmwareCatalogClient` + `IpswRestoreManager` + `RecoveryClient` + `DfuClient` | ✅ | ✅ (`ipsw-catalog`, `verify-sha256`, `save-shsh2`, `restore-ipsw`) | — |
-| **Apps, IPA Sideloading & File Sharing** | `InstallProxyClient` + `HouseArrestClient` | ✅ | ✅ (`apps`, `ipa-install`, `app-files`) | ✅ (`App Documents`) |
-| **USB Reverse-Tethering & Signed Self-Updater** | `TetherBridge` + `SelfUpdater` (`SHA256SUMS.txt` verifier) | ✅ | ✅ (`reverse-tether`, `check-app-update`) | — |
+| **0–100 Verification Scorecard & Hardware QC** | `VerificationEngine` (Ex-Factory vs. Live Serials, HTML/JSON Scorecard & QC) | ✅ | ✅ (`verify-device`, `hw-qc`) | — |
+| **SpringBoard Icons & Remote Accessibility** | `SpringBoardClient` (group/backup/restore/PNGs) + `AccessibilityClient` | ✅ | ✅ (`icons`, `accessibility`) | — |
+| **Power, Erase (No Upgrade), Batch Activate & Junk** | `DeviceMaintenanceClient` + `JunkCleaner` | ✅ | ✅ (`power`, `erase-all`, `batch-activate`, `clean-junk`) | — |
+| **Smart Flash, Multi-Flash, IPSW/SHSH2 & Rescue** | `SmartFlashEngine` (Retain/Quick/Anti-Recovery) + `FirmwareCatalogClient` | ✅ | ✅ (`smart-flash`, `multi-flash`, `rescue`, `save-shsh2`) | — |
+| **Virtual Drive (`I:`), Auto HEIC→JPG & Mirror AVI** | `AfcWebDavServer` (RFC 4918) + `MediaTranscoder` + `ScreenMirrorSession` | ✅ | ✅ (`mount-drive`, `convert-heic`, `mirror`) | ✅ |
+| **Encrypted Vault (AES-256), SMS/Calls & Auto-Backup** | `BackupVault` (FIPS 180-4 SHA-256/PBKDF2/AES-256-CTR) + `AutoBackupScheduler` | ✅ | ✅ (`vault-encrypt`, `vault-extract`, `auto-backup`, `migrate`) | — |
+| **GPX Route GPS, Carrier `.ipcc` & OTA Blocker** | `GpxRouteSimulator` + `CarrierBundleClient` + `OtaBlockerClient` | ✅ | ✅ (`gpx-route`, `ipcc-install`, `ota-block`) | — |
+| **Media, Ringtone Maker, Contacts Dedupe & `.m4b`** | `MediaSyncClient` + `RingtoneMaker` + `DataOptimizer` + `MobileSyncClient` | ✅ | ✅ (`media`, `make-ringtone`, `dedupe-contacts`, `compress-photos`) | ✅ |
+| **AFC2 Root, USB SSH Tunnel & Local IPA Re-Signer** | `RootAndSshTools` + `UsbSshTunnel` + `IpaResigner` | ✅ | ✅ (`afc2-ls`, `ssh-tunnel`, `ipa-resign`) | — |
+| **Battery 80% Forecast, Charger Audit, Fleet & Tether** | `BatteryAnalyticsEngine` + `FleetManager` + `TetherBridge` + `SelfUpdater` | ✅ | ✅ (`battery-forecast`, `charger-audit`, `fleet`, `reverse-tether`) | — |
 
 ---
 
@@ -93,18 +90,17 @@ Prebuilt, SHA-256 Authenticode test-signed Windows installers and portable bundl
 ```mermaid
 flowchart TB
     subgraph Apps["User Interfaces, Auto-Detect & Language Bindings"]
-        GUI["CiderBusGUI.exe<br/>(8-Tab Control Center + Pro Tools, Auto-Detect Notify/Explorer, iTunes Capacity Bar, --tray)"]
+        GUI["CiderBusGUI.exe<br/>(9-Tab Control Center: Pro Tools + 3u Toolbox, Auto-Detect Notify/Explorer, Capacity Bar, --tray)"]
         SHELL["CiderBusShell.dll v3.1<br/>(Explorer Namespace + AutoPlay + Transparent HEIC->JPG & MOV->MP4 Drag-Out)"]
-        CLI["idevice-usbmuxd<br/>(Full iTunes Parity & Pro Tools CLI, --json, Completions & Windows Service)"]
+        CLI["idevice-usbmuxd<br/>(Full iTunes Parity, Pro Tools & 3u Toolbox CLI, --json, Completions & Windows Service)"]
         BIND["C11 / C++20 / Python / Rust / C# / Go<br/>(idevice_driver.dll / libidevice_driver)"]
     end
 
-    subgraph Services["Apple Device, 1:1 iTunes Parity & v1.5.0 Pro Tools Suite"]
-        LD["Lockdown + Native TLS & Admin<br/>(X.509 Pair, Rename, Wi-Fi Sync, Encrypt Backup, Activate)"]
-        PRO["Pro Tools Engine<br/>(Battery Forecast, Charger Audit, HTML Report, WebDAV I:, Mirror AVI, Ringtone Maker, Fleet, Tether, Updater)"]
-        VAULT["BackupVault & Migration<br/>(Pure-C++ SHA-256/PBKDF2/AES-256-CTR, SMS/Calls/Safari, Auto-Backup, Device-to-Device)"]
-        MEDIA["MediaSync, MobileSync & IPSW/SHSH2<br/>(iTunesDB, Ringtones, Books, Photos, .vcf/.ics/Notes, IPSW Catalog, SHSH2, Recovery/DFU)"]
-        DEV["AFC, InstallProxy, HouseArrest, Screenshotr, CrashReports, Syslog, Diagnostics, DDI, Procs, Profiles & GPS"]
+    subgraph Services["Apple Device, iTunes Parity, Pro Tools & 3u Toolbox Protocol Suite"]
+        LD["Lockdown + Native TLS, Admin & Accessibility<br/>(X.509 Pair, Rename, Wi-Fi Sync, Activate+Skip Setup, AssistiveTouch/VoiceOver)"]
+        TOOL3U["3u Toolbox Engine<br/>(0-100 Verification Scorecard, Hardware QC, SpringBoard Icons, Junk Cleaner, GPX Routes, .ipcc, OTA Deferral, AFC2/SSH, IPA Re-Signer)"]
+        PRO["Pro Tools & BackupVault<br/>(Battery 80% Forecast, Charger Audit, WebDAV I:, Mirror AVI, AES-256 Vault + SMS/Calls/Safari, Auto-Backup, Migration, Ringtone Maker, Fleet, Tether)"]
+        FLASH["Smart Flash, MediaSync, MobileSync & Recovery/DFU<br/>(Retain/Quick/Anti-Recovery Flash, Multi-Flash, Rescue Wizard, SHSH2, iTunesDB, .vcf/.ics/Notes)"]
     end
 
     subgraph Mux["Core Multiplexer, Discovery & Plist"]
@@ -120,7 +116,7 @@ flowchart TB
 
     GUI & SHELL & CLI & BIND --> Services
     GUI & CLI --> DAEMON
-    LD & PRO & VAULT & MEDIA & DEV --> USBMUX
+    LD & TOOL3U & PRO & FLASH --> USBMUX
     DAEMON --> USBMUX
     USBMUX --> Transport
 ```
@@ -132,43 +128,38 @@ flowchart TB
 Every command supports `--mock` (full simulated Normal/Recovery/DFU iDevice), `--json` (machine-readable output), and `--pcap <file.pcap>` (Wireshark USB/USBMux capture).
 
 ```bash
-# Auto-Detect Hotplug Watch with Notification & Auto-Open Explorer
+# v1.6.0 3u Toolbox: Verification Scorecard, Hardware QC, SpringBoard Icons, Accessibility & Junk Cleaner
+idevice-usbmuxd --json verify-device 1 ./verification_report.html
+idevice-usbmuxd --json hw-qc 1 ./hardware_qc.html
+idevice-usbmuxd --json icons get 1
+idevice-usbmuxd icons group 1
+idevice-usbmuxd icons wallpaper 1 ./wallpaper.png
+idevice-usbmuxd --json accessibility 1 AssistiveTouch on
+idevice-usbmuxd --json clean-junk 1 --purge
+idevice-usbmuxd power reboot 1
+idevice-usbmuxd --json batch-activate
+
+# v1.6.0 3u Toolbox: Smart Flash, Bootloop Rescue, GPX Routes, Carrier .ipcc, OTA Blocker, Optimizer, AFC2 & IPA Signer
+idevice-usbmuxd smart-flash 1 ./iPhone_Restore.ipsw retain       # or quick / anti-recovery
+idevice-usbmuxd --json rescue 2 --exit-recovery
+idevice-usbmuxd gpx-route 1 ./walk.gpx 5.0
+idevice-usbmuxd ipcc-install 1 ./Carrier.ipcc
+idevice-usbmuxd ota-block 1 90
+idevice-usbmuxd dedupe-contacts ./contacts.vcf ./contacts_clean.vcf
+idevice-usbmuxd sync-audiobook 1 ./audiobook.m4b "My Book"
+idevice-usbmuxd compress-photos ./DCIM_Raw ./DCIM_Compressed ./DCIM_Originals
+idevice-usbmuxd --json afc2-ls 1 /
+idevice-usbmuxd ssh-tunnel 1 2222
+idevice-usbmuxd ipa-resign ./app.ipa ./signed.ipa ./dev.mobileprovision ./cert.pem com.me.app "My App"
+
+# Pro Tools, 1:1 iTunes Parity & Windows Integration
 idevice-usbmuxd watch --notify --open-explorer
-idevice-usbmuxd --json list
-idevice-usbmuxd wifi-scan
-idevice-usbmuxd driver-diag
-
-# v1.5.0 Pro Tools: Battery Forecast, Charger Audit, Hardware Report, WebDAV I:, HEIC/MOV & Mirroring
-idevice-usbmuxd --json battery-forecast 1 ./battery_history.csv
-idevice-usbmuxd --json charger-audit 1
-idevice-usbmuxd hw-report 1 ./inspection_report.html
 idevice-usbmuxd mount-drive 1 I 8089
-idevice-usbmuxd convert-heic ./IMG_0001.heic ./IMG_0001.jpg
-idevice-usbmuxd convert-mov ./VID_0001.mov ./VID_0001.mp4
-idevice-usbmuxd mirror 1 ./screen_recording.avi 20
-
-# v1.5.0 Pro Tools: Encrypted Backup Vault, Auto-Backup, Migration, Ringtone Maker, Fleet, SHSH2 & Tether
-idevice-usbmuxd vault-encrypt ./backups/<udid> mypassword
+idevice-usbmuxd --json battery-forecast 1 ./battery_history.csv
 idevice-usbmuxd --json vault-extract ./backups/<udid> mypassword ./extracted
-idevice-usbmuxd auto-backup ./auto_backups --keep 5 --once
-idevice-usbmuxd migrate 1 2 ./migration_stage
 idevice-usbmuxd make-ringtone 1 ./track.wav 5.0 30.0 "My Ringtone"
-idevice-usbmuxd --json fleet battery
-idevice-usbmuxd --json ipsw-catalog iPhone16,2
-idevice-usbmuxd verify-sha256 ./iPhone_Restore.ipsw <expected_sha256_hex>
-idevice-usbmuxd save-shsh2 1 ./shsh2_blobs
-idevice-usbmuxd reverse-tether 1 8088 8080
-idevice-usbmuxd --json check-app-update
-
-# 1:1 iTunes Media, Ringtones, Books, Camera Roll, Contacts/Calendars/Notes & IPSW Restore
-idevice-usbmuxd --json storage 1
-idevice-usbmuxd media sync 1 ./song.m4a "Track Title" "Artist Name"
-idevice-usbmuxd contacts 1 ./contacts.vcf
-idevice-usbmuxd calendars 1 ./calendars.ics
-idevice-usbmuxd notes 1 ./notes.json
-idevice-usbmuxd restore-ipsw 1 ./iPhone_Restore.ipsw          # add --erase for clean restore
-idevice-usbmuxd.exe shell-register                           # Windows Explorer Shell v3.1 + AutoPlay
-CiderBusGUI.exe --tray                                       # Background auto-detect tray agent
+idevice-usbmuxd.exe shell-register                                # Windows Explorer Shell v3.1 + AutoPlay
+CiderBusGUI.exe --tray                                            # Background auto-detect tray agent
 ```
 
 ---
@@ -190,7 +181,7 @@ The shared library (`idevice_driver.dll` / `libidevice_driver.so`) exports a cle
 ## Building from Source
 
 ```bash
-# Native Linux build + full 12-suite CTest run (links OpenSSL & libusb-1.0 when present)
+# Native Linux build + full 13-suite CTest run (links OpenSSL & libusb-1.0 when present)
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
 cmake --build build -j
 ctest --test-dir build --output-on-failure
@@ -208,10 +199,10 @@ ISCC_CMD="wine /path/to/is622/ISCC.exe" \
 
 ## Verification & Compatibility
 
-- **Windows XP SP3 Guarantee**: Every x86 (`Subsystem 5.01`) and x64 (`Subsystem 5.02`) binary — including `CiderBusGUI.exe`, `CiderBusShell.dll`, `idevice-usbmuxd.exe`, `idevice_driver.dll`, and WDM `usbaapl_oss.sys` — is PE/IAT audited (`objdump -p`) for **zero Vista+ static imports** (pure-C++ crypto replaces CNG/BCrypt, Tray Balloon/Toast uses XP-native `NIF_INFO`, and `wininet.dll`, High-DPI, DWM Dark Mode, `CancelIoEx`, and `winusb.dll` are all dynamically probed via `LoadLibraryA`/`GetProcAddress`).
+- **Windows XP SP3 Guarantee**: Every x86 (`Subsystem 5.01`) and x64 (`Subsystem 5.02`) binary — including `CiderBusGUI.exe`, `CiderBusShell.dll`, `idevice-usbmuxd.exe`, `idevice_driver.dll`, and WDM `usbaapl_oss.sys` — is PE/IAT audited (`objdump -p`) for **zero Vista+ static imports** (pure-C++ crypto replaces CNG/BCrypt, Tray Balloon/Toast uses XP-native `NIF_INFO`, and `wininet.dll`, High-DPI, DWM Dark Mode, `CancelIoEx`, and `winusb.dll` are dynamically probed via `LoadLibraryA`/`GetProcAddress`).
 - **Automated Test Suite**:
-  - **Linux Release & ASan/UBSan**: **12/12 CTest suites passed** (including `test_v15_features` verifying all 14 Pro Tools: FIPS 180-4 SHA-256 test vector, PBKDF2 + AES-256-CTR encrypted vault + tamper/wrong-password rejection, SMS/Calls/Safari extraction, 80% battery regression forecast, USB-PD charger audit, HTML/JSON inspection report, live RFC 4918 WebDAV OPTIONS/PROPFIND loopback, HEIC→JPEG & MOV→MP4, live MJPEG AVI screen mirroring, auto-backup retention pruning, device-to-device migration, WAV PCM fade/trim→`.m4r` ringtone maker, parallel fleet runner, IPSW catalog + SHSH2 plist saver, reverse-tether bridge, and `SHA256SUMS.txt` self-updater with zero leaks or UB).
-  - **Windows XP (`wine --winxp`) x86 & x64**: **24/24 tests passed** (12 x86 + 12 x64, including `test_v15_features.exe` and `test_shell_namespace.exe`).
+  - **Linux Release & ASan/UBSan**: **13/13 CTest suites passed** (including `test_v16_features` verifying all 13 3u Toolbox features with zero memory leaks or UB).
+  - **Windows XP (`wine --winxp`) x86 & x64**: **26/26 tests passed** (13 x86 + 13 x64, including `test_v16_features.exe` and `test_shell_namespace.exe`).
 
 ---
 

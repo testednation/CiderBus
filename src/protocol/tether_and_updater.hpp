@@ -73,7 +73,7 @@ struct ReleaseUpdateInfo {
 
 class SelfUpdater {
 public:
-    static constexpr const char* kCurrentVersion = "1.5.0";
+    static constexpr const char* kCurrentVersion = "1.6.0";
 
     /** Compares two semantic version strings (e.g. "1.5.0" vs "v1.6.0"). Returns <0 if a < b. */
     static int compare_semver(std::string_view a, std::string_view b);

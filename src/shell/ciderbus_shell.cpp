@@ -1554,7 +1554,7 @@ bool register_under_root(HKEY classes_root, HKEY ns_root, const std::string& dll
 
     if (!reg_set_str(classes_root, clsid_base.c_str(), nullptr, CIDERBUS_SHELL_NAME)) return false;
     reg_set_str(classes_root, clsid_base.c_str(), "InfoTip",
-                "Browse Apple iOS devices (Photos + HEIC->JPG, Music, Ringtones, App Docs, Crash Logs & AFC) via CiderBus v1.5.0");
+                "Browse Apple iOS devices (Photos + HEIC->JPG, Music, Ringtones, App Docs, Crash Logs & AFC) via CiderBus v1.6.0");
     reg_set_str(classes_root, def_icon.c_str(), nullptr, icon_val.c_str());
     reg_set_str(classes_root, inproc.c_str(), nullptr, dll_path.c_str());
     reg_set_str(classes_root, inproc.c_str(), "ThreadingModel", "Apartment");

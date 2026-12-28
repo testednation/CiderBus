@@ -85,6 +85,9 @@ public:
     static MockTcpServiceHandler make_profile_manager_handler();
     static MockTcpServiceHandler make_location_simulator_handler();
     static MockTcpServiceHandler make_mobilesync_handler();
+    static MockTcpServiceHandler make_springboard_handler();
+    static MockTcpServiceHandler make_afc2_handler();
+    static MockTcpServiceHandler make_obliteration_handler();
 
     /** Populates a MockDeviceConfig with all v1.2 + v1.3 services. */
     static void attach_v12_services(

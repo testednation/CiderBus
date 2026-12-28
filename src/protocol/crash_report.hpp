@@ -43,6 +43,12 @@ public:
         std::vector<uint8_t>& out_data,
         uint32_t timeout_ms = 8000);
 
+    idevice_status_t clear_report(
+        std::string_view remote_path,
+        uint32_t timeout_ms = 8000) {
+        return afc_ ? afc_->remove_path(remote_path, timeout_ms) : IDEVICE_ERR_CLOSED;
+    }
+
     /** Pulls matching crash reports and writes a standard stored-ZIP archive (zero external deps). */
     idevice_status_t export_zip(
         const std::string& dest_zip_path,

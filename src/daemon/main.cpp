@@ -47,8 +47,12 @@
 #include "../protocol/profiles_and_gps.hpp"
 #include "../protocol/recovery.hpp"
 #include "../protocol/screenshotr.hpp"
+#include "../protocol/smart_flash_and_advanced.hpp"
+#include "../protocol/springboard_and_accessibility.hpp"
 #include "../protocol/syslog_relay.hpp"
 #include "../protocol/tether_and_updater.hpp"
+#include "../protocol/toolbox_utilities.hpp"
+#include "../protocol/verification_report.hpp"
 #include "../transport/mock_transport.hpp"
 #include "../transport/win_ioctl_transport.hpp"
 
@@ -221,7 +225,7 @@ bool write_file_bytes(const std::string& path, const std::vector<uint8_t>& data)
 
 void print_usage(const char* prog) {
     std::cout
-        << "CiderBus v1.5.0 - Apple Mobile Device USB Driver, USBMux, Explorer Shell, iTunes Parity & Pro Tools CLI\n\n"
+        << "CiderBus v1.6.0 - Apple Mobile Device USB Driver, Explorer Shell, iTunes Parity, Pro Tools & 3u Toolbox CLI\n\n"
         << "Usage: " << prog << " [options] <command> [args...]\n\n"
         << "Global Options:\n"
         << "  --mock                          Use built-in simulated Normal/Recovery/DFU devices\n"
@@ -235,56 +239,30 @@ void print_usage(const char* prog) {
         << "  watch [--notify] [--open-explorer] Watch live USB hotplug attach/detach events\n"
         << "  wifi-scan [timeout_ms]          Discover paired Wi-Fi Sync iOS devices via mDNS\n"
         << "  driver-diag                     Inspect active Windows/host USB drivers (coexistence wizard)\n"
-        << "  info <id>                       Query Lockdown device info (model, iOS version, UDID)\n"
-        << "  pair / unpair <id>              Pair or unpair host with iDevice (X.509 PairRecord certs)\n"
-        << "  admin-status <id>               Show device name, activation, Wi-Fi sync & backup encryption\n"
-        << "  rename <id> <new_name>          Rename iDevice via lockdownd SetValue\n"
-        << "  wifi-sync <id> <on|off>         Enable or disable iTunes Wi-Fi Sync\n"
-        << "  backup-encrypt <id> <on|off> [pw] Enable or disable encrypted local backups\n"
-        << "  activate <id> [on|off]          Activate or deactivate device via lockdownd\n"
-        << "  media list|sync|export|rm|playlist <id> ... Sync Music/Videos/Playlists & iTunesDB\n"
-        << "  ringtones list|sync <id> ...    List or sync .m4r ringtones\n"
-        << "  books list|sync <id> ...        List or sync .epub/.pdf books\n"
-        << "  photos import|sync <id> ...     Import Camera Roll (DCIM) or sync photo albums\n"
-        << "  storage <id>                    Show iTunes-style storage usage breakdown\n"
-        << "  contacts <id> [out.vcf]         Export Contacts via com.apple.mobilesync (vCard)\n"
-        << "  calendars <id> [out.ics]        Export Calendars via com.apple.mobilesync (iCalendar)\n"
-        << "  notes <id> [out.json]           Export Notes via com.apple.mobilesync (JSON)\n"
-        << "  ipsw-inspect <file.ipsw>        Inspect local .ipsw ZIP & BuildManifest.plist\n"
-        << "  check-update <id>               Check latest compatible iOS update for device\n"
-        << "  restore-ipsw <id> <file.ipsw> [--erase] Update (preserve data) or clean restore .ipsw\n"
-        << "  battery-forecast <id> [hist.csv] Log battery health & compute 80% capacity forecast\n"
-        << "  charger-audit <id>              Audit USB-PD / charger wattage & cable health\n"
-        << "  hw-report <id> <out.html|json>  Generate printable hardware & authenticity inspection report\n"
-        << "  mount-drive <id> [letter] [port] Start RFC 4918 AFC WebDAV server (mount drive letter on Windows)\n"
-        << "  convert-heic <in.heic> <out.jpg> Convert HEIC/HEIF image to baseline JFIF JPEG\n"
-        << "  convert-mov <in.mov> <out.mp4>  Remux QuickTime MOV container to ISO MP4\n"
-        << "  mirror <id> <out.avi> [frames]  Capture live screen mirroring frames to MJPEG AVI video\n"
-        << "  vault-encrypt <dir> <password>  Encrypt local backup vault (PBKDF2-HMAC-SHA256 + AES-256-CTR)\n"
-        << "  vault-extract <dir> <pw> [pfx]  Decrypt backup & extract SMS/iMessage, Calls, Safari, Voicemails\n"
-        << "  auto-backup <root> [--keep N] [--once] Scheduled incremental backups with retention pruning\n"
-        << "  migrate <src_id> <dst_id> [dir] Device-to-device migration (media, ringtones, books, photos, backup)\n"
-        << "  make-ringtone <id> <audio> [start] [dur] [title] Trim audio with fade-in/out to .m4r & push\n"
-        << "  fleet <info|battery|screenshot|crashes|backup> [out_dir] Multi-device parallel batch runner\n"
-        << "  ipsw-catalog <product_type>     List Apple-signed IPSW firmware entries\n"
-        << "  verify-sha256 <file> <hex>      Verify local IPSW/installer file SHA-256 checksum\n"
-        << "  save-shsh2 <id> <out_dir>       Save TSS / SHSH2 XML plist ticket (.shsh2) for device\n"
-        << "  reverse-tether <id> [lport] [dport] Start USB reverse-tethering TCP/HTTP proxy bridge\n"
-        << "  check-app-update                Check GitHub Releases for newer CiderBus version\n"
-        << "  backup / restore / backup-info / backup-extract Local backup via mobilebackup2\n"
-        << "  afc ls/info/get/put/mkdir/rm    Browse and transfer files over com.apple.afc\n"
-        << "  app-files <id> <bundle> [path]  Browse App File Sharing (com.apple.mobile.house_arrest)\n"
-        << "  ipa-install / app-uninstall     Install .ipa or uninstall apps via installation_proxy\n"
-        << "  screenshot / crashes / crashes-zip Capture live PNG screenshot or export crash logs ZIP\n"
-        << "  ddi / procs / launch / kill / profiles / gps / gps-clear Developer & QA toolkit\n"
-        << "  syslog / diagnostics / apps     Live syslog, battery/power diagnostics & app export\n"
-        << "  proxy / daemon                  USB TCP port forwarder (iproxy) & usbmuxd server\n"
-        << "  enter-recovery / exit-recovery / recovery / recovery-getenv / recovery-upload\n"
-        << "  dfu-status / dfu-send / dfu-abort SecureROM USB DFU 1.1 tools\n"
+        << "  info / pair / unpair / admin-status / rename / wifi-sync / backup-encrypt / activate\n"
+        << "  media / ringtones / books / photos / storage / contacts / calendars / notes\n"
+        << "  ipsw-inspect / check-update / restore-ipsw / ipsw-catalog / verify-sha256 / save-shsh2\n"
+        << "  battery-forecast / charger-audit / hw-report / mount-drive / convert-heic / convert-mov / mirror\n"
+        << "  vault-encrypt / vault-extract / auto-backup / migrate / make-ringtone / fleet / reverse-tether / check-app-update\n"
+        << "  verify-device <id> [out.html|json] 3uTools-style 0-100 Component Authenticity Scorecard\n"
+        << "  hw-qc <id> [out.html|json]      Repair-shop Pass/Fail Hardware QC Diagnostic Checklist\n"
+        << "  icons <get|group|backup|restore|icon-png|wallpaper> <id> [arg] SpringBoard Icon Manager\n"
+        << "  accessibility <id> [feat on|off] Remote toggle AssistiveTouch, VoiceOver, Zoom, Invert, etc.\n"
+        << "  power <reboot|shutdown|sleep> <id> / erase-all <id> ERASE / batch-activate [--no-skip]\n"
+        << "  clean-junk <id> [--purge]       Scan or clean AFC/staging/crash junk cache files\n"
+        << "  smart-flash <id> <ipsw> [retain|quick|anti-recovery] / multi-flash <ipsw> [mode] / rescue <id> [--exit-recovery]\n"
+        << "  gpx-route <id> <file.gpx> [kmh] [max_pts] / gps-presets Virtual Location GPX Route Simulator\n"
+        << "  ipcc-inspect <file.ipcc> / ipcc-install <id> <file.ipcc> Carrier Bundle (.ipcc) Updater\n"
+        << "  ota-block <id> [days] [save.mobileconfig] / ota-unblock <id> Stop iOS OTA Update Deferral Profile\n"
+        << "  dedupe-contacts <in.vcf> <out.vcf> / sync-audiobook <id> <file.m4b> [title] / compress-photos <src> <out> [bak]\n"
+        << "  afc2-ls <id> [path] / ssh-tunnel <id> [local_port] Jailbroken Root AFC2 & 1-Click USB SSH Tunnel\n"
+        << "  ipa-resign <in.ipa> <out.ipa> [prov] [cert] [bundle_id] [name] Local offline IPA certificate re-signer\n"
+        << "  backup / restore / backup-info / backup-extract / afc / app-files / ipa-install / app-uninstall\n"
+        << "  screenshot / crashes / crashes-zip / ddi / procs / launch / kill / profiles / gps / gps-clear\n"
+        << "  syslog / diagnostics / apps / proxy / daemon / enter-recovery / exit-recovery / recovery* / dfu*\n"
         << "  completions <bash|zsh|powershell> Print shell completion script\n"
 #ifdef _WIN32
-        << "  shell-register / shell-unregister Register or remove CiderBus Explorer Shell & AutoPlay\n"
-        << "  service / install-service / uninstall-service Windows SCM service management\n"
+        << "  shell-register / shell-unregister / service / install-service / uninstall-service\n"
 #endif
         ;
 }
@@ -310,7 +288,10 @@ void print_completions(const std::string& shell) {
                        "ipsw-inspect check-update restore-ipsw battery-forecast charger-audit hw-report "
                        "mount-drive convert-heic convert-mov mirror vault-encrypt vault-extract auto-backup "
                        "migrate make-ringtone fleet ipsw-catalog verify-sha256 save-shsh2 reverse-tether "
-                       "check-app-update backup restore backup-info backup-extract "
+                       "check-app-update verify-device hw-qc icons accessibility power erase-all batch-activate "
+                       "clean-junk smart-flash multi-flash rescue gpx-route gps-presets ipcc-inspect ipcc-install "
+                       "ota-block ota-unblock dedupe-contacts sync-audiobook compress-photos afc2-ls ssh-tunnel "
+                       "ipa-resign backup restore backup-info backup-extract "
                        "afc app-files ipa-install app-uninstall screenshot crashes crashes-zip ddi procs launch kill "
                        "profiles gps gps-clear syslog diagnostics apps proxy daemon enter-recovery exit-recovery "
                        "recovery recovery-getenv recovery-upload dfu-status dfu-send dfu-abort completions";
@@ -531,6 +512,69 @@ int main(int argc, char** argv) {
                       << (info.update_available ? " [UPDATE AVAILABLE]" : " [UP TO DATE]")
                       << " url=" << info.release_url << "\n";
         }
+        return 0;
+    }
+
+    if (cmd == "gps-presets") {
+        auto presets = idevice::GpxRouteSimulator::favorite_presets();
+        if (json_mode) {
+            std::cout << "[";
+            for (size_t i = 0; i < presets.size(); ++i) {
+                std::cout << (i ? "," : "") << "{\"name\":\"" << json_esc_cli(presets[i].name)
+                          << "\",\"lat\":" << presets[i].lat << ",\"lon\":" << presets[i].lon << "}";
+            }
+            std::cout << "]\n";
+        } else {
+            for (const auto& p : presets) std::cout << "  " << p.name << ": " << p.lat << ", " << p.lon << "\n";
+        }
+        return 0;
+    }
+
+    if (cmd == "ipcc-inspect" && argi < argc) {
+        idevice::CarrierBundleInfo info{};
+        idevice_status_t st = idevice::CarrierBundleClient::inspect_ipcc(argv[argi], info);
+        if (st != IDEVICE_OK) { std::cerr << "ipcc-inspect failed: " << idevice_status_str(st) << "\n"; return 1; }
+        if (json_mode) std::cout << idevice::CarrierBundleClient::info_to_json(info);
+        else std::cout << "Carrier Bundle: " << info.carrier_name << " (" << info.bundle_id
+                       << " v" << info.bundle_version << ", " << info.entry_count << " entries)\n";
+        return 0;
+    }
+
+    if (cmd == "dedupe-contacts" && argi + 1 < argc) {
+        idevice::ContactDedupeStats stats{};
+        idevice_status_t st = idevice::DataOptimizer::deduplicate_vcards(argv[argi], argv[argi + 1], stats);
+        if (st != IDEVICE_OK) { std::cerr << "dedupe-contacts failed: " << idevice_status_str(st) << "\n"; return 1; }
+        if (json_mode) std::cout << idevice::DataOptimizer::dedupe_to_json(stats);
+        else std::cout << "Deduplicated " << stats.input_contacts << " -> " << stats.unique_contacts
+                       << " unique contacts (" << stats.duplicates_merged << " duplicates merged)\n";
+        return 0;
+    }
+
+    if (cmd == "compress-photos" && argi + 1 < argc) {
+        std::string src = argv[argi], dst = argv[argi + 1];
+        std::string bak = (argi + 2 < argc) ? argv[argi + 2] : "";
+        idevice::PhotoCompressStats stats{};
+        idevice_status_t st = idevice::DataOptimizer::compress_photo_batch(src, dst, bak, stats);
+        if (st != IDEVICE_OK) { std::cerr << "compress-photos failed: " << idevice_status_str(st) << "\n"; return 1; }
+        if (json_mode) std::cout << idevice::DataOptimizer::compress_to_json(stats);
+        else std::cout << "Compressed " << stats.photos_processed << " photo(s), saved " << stats.bytes_saved << " B\n";
+        return 0;
+    }
+
+    if (cmd == "ipa-resign" && argi + 1 < argc) {
+        idevice::IpaResignOptions opts;
+        opts.input_ipa_path  = argv[argi];
+        opts.output_ipa_path = argv[argi + 1];
+        if (argi + 2 < argc && std::string_view(argv[argi + 2]) != "-") opts.mobileprovision_path = argv[argi + 2];
+        if (argi + 3 < argc && std::string_view(argv[argi + 3]) != "-") opts.certificate_path     = argv[argi + 3];
+        if (argi + 4 < argc && std::string_view(argv[argi + 4]) != "-") opts.new_bundle_id        = argv[argi + 4];
+        if (argi + 5 < argc) opts.new_display_name = argv[argi + 5];
+        idevice::IpaResignResult res{};
+        idevice_status_t st = idevice::IpaResigner::resign_ipa(opts, res);
+        if (st != IDEVICE_OK) { std::cerr << "ipa-resign failed: " << idevice_status_str(st) << "\n"; return 1; }
+        if (json_mode) std::cout << idevice::IpaResigner::result_to_json(res);
+        else std::cout << "Re-signed IPA -> " << res.output_ipa_path << " (" << res.bundle_id
+                       << ", sealed " << res.files_sealed << " files, " << res.output_bytes << " B)\n";
         return 0;
     }
 
@@ -1844,6 +1888,339 @@ int main(int argc, char** argv) {
         std::signal(SIGTERM, signal_handler);
         while (!g_stop.load()) std::this_thread::sleep_for(std::chrono::milliseconds(100));
         tb.stop();
+        return 0;
+    }
+
+    if (cmd == "verify-device" && argi < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi]));
+        std::string out_path = (argi + 1 < argc) ? argv[argi + 1] : "";
+        idevice_status_t st = IDEVICE_OK;
+        auto sess = ctx->open_mux(id, &st);
+        if (!sess) { std::cerr << "open_mux failed: " << idevice_status_str(st) << "\n"; return 1; }
+        idevice::DeviceVerificationReport rep{};
+        st = idevice::VerificationEngine::run_verification(sess, rep);
+        if (st != IDEVICE_OK) { std::cerr << "verify-device failed: " << idevice_status_str(st) << "\n"; return 1; }
+        if (!out_path.empty()) {
+            bool is_js = (out_path.size() >= 5 && out_path.substr(out_path.size() - 5) == ".json");
+            std::ofstream ofs(out_path, std::ios::binary | std::ios::trunc);
+            ofs << (is_js ? idevice::VerificationEngine::verification_to_json(rep)
+                          : idevice::VerificationEngine::verification_to_html(rep));
+        }
+        if (json_mode) {
+            std::cout << idevice::VerificationEngine::verification_to_json(rep);
+        } else {
+            std::cout << "Verification Score: " << rep.score << "/100 (" << rep.verdict << ")\n"
+                      << "  Channel: " << rep.sales_channel << " | Region: " << rep.region_country
+                      << " | Battery: " << rep.battery_cycles << " cycles\n";
+            for (const auto& it : rep.items) {
+                std::cout << "  [" << it.status << "] " << it.part_name << ": " << it.live_value << "\n";
+            }
+        }
+        return 0;
+    }
+
+    if (cmd == "hw-qc" && argi < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi]));
+        std::string out_path = (argi + 1 < argc) ? argv[argi + 1] : "";
+        idevice_status_t st = IDEVICE_OK;
+        auto sess = ctx->open_mux(id, &st);
+        if (!sess) { std::cerr << "open_mux failed: " << idevice_status_str(st) << "\n"; return 1; }
+        idevice::HardwareQcReport qc{};
+        st = idevice::VerificationEngine::run_hardware_qc(sess, qc);
+        if (st != IDEVICE_OK) { std::cerr << "hw-qc failed: " << idevice_status_str(st) << "\n"; return 1; }
+        if (!out_path.empty()) {
+            bool is_js = (out_path.size() >= 5 && out_path.substr(out_path.size() - 5) == ".json");
+            std::ofstream ofs(out_path, std::ios::binary | std::ios::trunc);
+            ofs << (is_js ? idevice::VerificationEngine::qc_to_json(qc)
+                          : idevice::VerificationEngine::qc_to_html(qc));
+        }
+        if (json_mode) std::cout << idevice::VerificationEngine::qc_to_json(qc);
+        else {
+            std::cout << "Hardware QC: " << (qc.overall_pass ? "PASS" : "FAIL")
+                      << " (" << qc.passed_count << " passed, " << qc.failed_count << " failed)\n";
+            for (const auto& c : qc.checks) {
+                std::cout << "  [" << (c.passed ? "PASS" : "FAIL") << "] " << c.subsystem << ": " << c.reading << "\n";
+            }
+        }
+        return 0;
+    }
+
+    if (cmd == "icons" && argi + 1 < argc) {
+        std::string sub = argv[argi++];
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi++]));
+        idevice_status_t st = IDEVICE_OK;
+        auto sess = ctx->open_mux(id, &st);
+        auto sb = sess ? idevice::SpringBoardClient::connect(sess, 5000, &st) : nullptr;
+        if (!sb) { std::cerr << "springboardservices failed: " << idevice_status_str(st) << "\n"; return 1; }
+        if (sub == "get") {
+            idevice::SpringBoardLayout lay{};
+            st = sb->get_icon_state(lay);
+            if (st != IDEVICE_OK) return 1;
+            if (json_mode) std::cout << idevice::SpringBoardClient::layout_to_json(lay);
+            else std::cout << "SpringBoard Dock=" << lay.dock.size() << " icons, Pages=" << lay.pages.size() << "\n";
+            return 0;
+        }
+        if (sub == "group") {
+            idevice::SpringBoardLayout lay{};
+            st = sb->get_icon_state(lay);
+            if (st == IDEVICE_OK) {
+                idevice::SpringBoardClient::auto_group_into_folders(lay);
+                st = sb->set_icon_state(lay);
+            }
+            if (json_mode) std::cout << idevice::SpringBoardClient::layout_to_json(lay);
+            else std::cout << "Auto-grouped SpringBoard icons into folders -> " << idevice_status_str(st) << "\n";
+            return st == IDEVICE_OK ? 0 : 1;
+        }
+        if (sub == "backup" && argi < argc) {
+            idevice::SpringBoardLayout lay{};
+            st = sb->get_icon_state(lay);
+            if (st == IDEVICE_OK) st = idevice::SpringBoardClient::save_layout_plist(argv[argi], lay);
+            std::cout << "icons backup -> " << idevice_status_str(st) << "\n";
+            return st == IDEVICE_OK ? 0 : 1;
+        }
+        if (sub == "restore" && argi < argc) {
+            idevice::SpringBoardLayout lay{};
+            st = idevice::SpringBoardClient::load_layout_plist(argv[argi], lay);
+            if (st == IDEVICE_OK) st = sb->set_icon_state(lay);
+            std::cout << "icons restore -> " << idevice_status_str(st) << "\n";
+            return st == IDEVICE_OK ? 0 : 1;
+        }
+        if (sub == "icon-png" && argi + 1 < argc) {
+            std::vector<uint8_t> png;
+            st = sb->get_icon_png(argv[argi], png);
+            if (st == IDEVICE_OK && write_file_bytes(argv[argi + 1], png)) {
+                std::cout << "Saved icon PNG (" << png.size() << " B) -> " << argv[argi + 1] << "\n";
+                return 0;
+            }
+            return 1;
+        }
+        if (sub == "wallpaper" && argi < argc) {
+            std::vector<uint8_t> png;
+            st = sb->get_wallpaper_png(png);
+            if (st == IDEVICE_OK && write_file_bytes(argv[argi], png)) {
+                std::cout << "Saved wallpaper PNG (" << png.size() << " B) -> " << argv[argi] << "\n";
+                return 0;
+            }
+            return 1;
+        }
+        return 1;
+    }
+
+    if (cmd == "accessibility" && argi < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi++]));
+        idevice_status_t st = IDEVICE_OK;
+        auto sess = ctx->open_mux(id, &st);
+        if (!sess) { std::cerr << "open_mux failed: " << idevice_status_str(st) << "\n"; return 1; }
+        if (argi + 1 < argc) {
+            std::string feat = argv[argi];
+            bool on = (std::string_view(argv[argi + 1]) == "on" || std::string_view(argv[argi + 1]) == "1" || std::string_view(argv[argi + 1]) == "true");
+            st = idevice::AccessibilityClient::set_feature(sess, feat, on);
+            if (st != IDEVICE_OK) { std::cerr << "accessibility set failed: " << idevice_status_str(st) << "\n"; return 1; }
+        }
+        idevice::AccessibilityState ax{};
+        st = idevice::AccessibilityClient::get_state(sess, ax);
+        if (st != IDEVICE_OK) return 1;
+        if (json_mode) std::cout << idevice::AccessibilityClient::state_to_json(ax);
+        else std::cout << "Accessibility: AssistiveTouch=" << (ax.assistive_touch ? "ON" : "OFF")
+                       << " VoiceOver=" << (ax.voice_over ? "ON" : "OFF")
+                       << " Zoom=" << (ax.zoom ? "ON" : "OFF")
+                       << " SmartInvert=" << (ax.smart_invert ? "ON" : "OFF")
+                       << " BoldText=" << (ax.bold_text ? "ON" : "OFF") << "\n";
+        return 0;
+    }
+
+    if (cmd == "power" && argi + 1 < argc) {
+        std::string action = argv[argi++];
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi++]));
+        idevice_status_t st = IDEVICE_OK;
+        auto sess = ctx->open_mux(id, &st);
+        if (!sess) return 1;
+        if (action == "reboot") st = idevice::DeviceMaintenanceClient::reboot(sess);
+        else if (action == "shutdown") st = idevice::DeviceMaintenanceClient::shutdown(sess);
+        else if (action == "sleep") st = idevice::DeviceMaintenanceClient::sleep_device(sess);
+        else return 1;
+        if (json_mode) std::cout << "{\"action\":\"" << json_esc_cli(action) << "\",\"status\":\"" << idevice_status_str(st) << "\"}\n";
+        else std::cout << "power " << action << " -> " << idevice_status_str(st) << "\n";
+        return st == IDEVICE_OK ? 0 : 1;
+    }
+
+    if (cmd == "erase-all" && argi + 1 < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi]));
+        std::string confirm = argv[argi + 1];
+        auto sess = ctx->open_mux(id);
+        idevice_status_t st = sess ? idevice::DeviceMaintenanceClient::erase_all_data(sess, confirm) : IDEVICE_ERR_IO;
+        if (json_mode) std::cout << "{\"device_id\":" << id << ",\"status\":\"" << idevice_status_str(st) << "\"}\n";
+        else std::cout << "erase-all (no iOS upgrade) -> " << idevice_status_str(st) << "\n";
+        return st == IDEVICE_OK ? 0 : 1;
+    }
+
+    if (cmd == "batch-activate") {
+        bool skip = !(argi < argc && std::string_view(argv[argi]) == "--no-skip");
+        auto devs = ctx->enumerate();
+        std::vector<uint32_t> ids;
+        for (const auto& d : devs) if (d.mode == IDEVICE_MODE_NORMAL) ids.push_back(d.device_id);
+        auto res = idevice::DeviceMaintenanceClient::batch_activate(ctx, ids, skip);
+        if (json_mode) std::cout << idevice::DeviceMaintenanceClient::batch_results_to_json(res);
+        else {
+            for (const auto& r : res) std::cout << "  [" << r.device_id << "] " << r.detail << "\n";
+        }
+        return 0;
+    }
+
+    if (cmd == "clean-junk" && argi < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi]));
+        bool purge = (argi + 1 < argc && std::string_view(argv[argi + 1]) == "--purge");
+        auto sess = ctx->open_mux(id);
+        if (!sess) return 1;
+        idevice::JunkCleanReport rep{};
+        idevice_status_t st = idevice::JunkCleaner::scan_or_clean(sess, purge, rep);
+        if (st != IDEVICE_OK) return 1;
+        if (json_mode) std::cout << idevice::JunkCleaner::report_to_json(rep);
+        else std::cout << "Junk " << (purge ? "Cleaned" : "Scan") << ": found=" << rep.files_found
+                       << " (" << rep.bytes_reclaimable << " B), freed=" << rep.bytes_freed << " B\n";
+        return 0;
+    }
+
+    if ((cmd == "smart-flash" && argi + 1 < argc) || (cmd == "multi-flash" && argi < argc)) {
+        auto parse_mode = [](std::string_view s) {
+            if (s == "quick") return idevice::SmartFlashMode::QuickFlash;
+            if (s == "anti-recovery" || s == "erase") return idevice::SmartFlashMode::AntiRecoveryErase;
+            return idevice::SmartFlashMode::RetainUserData;
+        };
+        if (cmd == "smart-flash") {
+            uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi]));
+            std::string ipsw = argv[argi + 1];
+            auto mode = (argi + 2 < argc) ? parse_mode(argv[argi + 2]) : idevice::SmartFlashMode::RetainUserData;
+            idevice_status_t st = idevice::SmartFlashEngine::flash_device(ctx, id, ipsw, mode,
+                [json_mode](int pct, const std::string& stage) {
+                    if (!json_mode) std::cout << "[" << pct << "%] " << stage << "\n";
+                });
+            if (json_mode) std::cout << "{\"device_id\":" << id << ",\"mode\":\"" << idevice::SmartFlashEngine::mode_name(mode)
+                                     << "\",\"status\":\"" << idevice_status_str(st) << "\"}\n";
+            else std::cout << "smart-flash (" << idevice::SmartFlashEngine::mode_name(mode) << ") -> " << idevice_status_str(st) << "\n";
+            return st == IDEVICE_OK ? 0 : 1;
+        } else {
+            std::string ipsw = argv[argi];
+            auto mode = (argi + 1 < argc) ? parse_mode(argv[argi + 1]) : idevice::SmartFlashMode::RetainUserData;
+            auto devs = ctx->enumerate();
+            std::vector<uint32_t> ids;
+            for (const auto& d : devs) if (d.mode == IDEVICE_MODE_NORMAL) ids.push_back(d.device_id);
+            auto res = idevice::SmartFlashEngine::multi_flash(ctx, ids, ipsw, mode, true);
+            if (json_mode) std::cout << idevice::SmartFlashEngine::flash_results_to_json(res);
+            else for (const auto& r : res) std::cout << "  [" << r.device_id << "] " << r.detail << "\n";
+            return 0;
+        }
+    }
+
+    if (cmd == "rescue" && argi < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi]));
+        bool exit_rec = (argi + 1 < argc && std::string_view(argv[argi + 1]) == "--exit-recovery");
+        idevice::RescueDiagnosis diag{};
+        idevice_status_t st = idevice::SmartFlashEngine::rescue_device(ctx, id, exit_rec, diag);
+        if (st != IDEVICE_OK) return 1;
+        if (json_mode) std::cout << idevice::SmartFlashEngine::rescue_to_json(diag);
+        else {
+            std::cout << "Rescue [" << diag.detected_mode << "]: " << diag.recommendation << "\n";
+            for (const auto& step : diag.dfu_steps) std::cout << "  " << step << "\n";
+        }
+        return 0;
+    }
+
+    if (cmd == "gpx-route" && argi + 1 < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi]));
+        std::string gpx = argv[argi + 1];
+        double kmh = (argi + 2 < argc) ? std::stod(argv[argi + 2]) : 15.0;
+        size_t max_pts = (argi + 3 < argc) ? static_cast<size_t>(std::stoul(argv[argi + 3])) : 5u;
+        std::vector<idevice::GpxWaypoint> pts;
+        idevice_status_t st = idevice::GpxRouteSimulator::load_gpx_file(gpx, pts);
+        if (st != IDEVICE_OK) { std::cerr << "load_gpx_file failed\n"; return 1; }
+        auto sess = ctx->open_mux(id, &st);
+        if (!sess) return 1;
+        idevice::GpxRouteSimulator sim(sess);
+        sim.start_route(pts, kmh, false, 30);
+        for (int i = 0; i < 100 && sim.is_running() && sim.points_sent() < max_pts; ++i) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(20));
+        }
+        sim.stop();
+        if (json_mode) std::cout << "{\"waypoints\":" << pts.size() << ",\"points_sent\":" << sim.points_sent() << ",\"speed_kmh\":" << kmh << "}\n";
+        else std::cout << "GPX Route simulated: " << sim.points_sent() << " point(s) sent at " << kmh << " km/h\n";
+        return 0;
+    }
+
+    if (cmd == "ipcc-install" && argi + 1 < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi]));
+        auto sess = ctx->open_mux(id);
+        if (!sess) return 1;
+        idevice::CarrierBundleInfo info{};
+        idevice_status_t st = idevice::CarrierBundleClient::install_ipcc(sess, argv[argi + 1], &info);
+        if (json_mode) std::cout << idevice::CarrierBundleClient::info_to_json(info);
+        else std::cout << "ipcc-install (" << info.carrier_name << ") -> " << idevice_status_str(st) << "\n";
+        return st == IDEVICE_OK ? 0 : 1;
+    }
+
+    if ((cmd == "ota-block" || cmd == "ota-unblock") && argi < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi]));
+        auto sess = ctx->open_mux(id);
+        if (!sess) return 1;
+        idevice_status_t st = IDEVICE_OK;
+        if (cmd == "ota-block") {
+            int days = (argi + 1 < argc) ? std::stoi(argv[argi + 1]) : 90;
+            std::string save_copy = (argi + 2 < argc) ? argv[argi + 2] : "";
+            st = idevice::OtaBlockerClient::install_ota_blocker(sess, days, save_copy);
+        } else {
+            st = idevice::OtaBlockerClient::remove_ota_blocker(sess);
+        }
+        if (json_mode) std::cout << "{\"command\":\"" << cmd << "\",\"status\":\"" << idevice_status_str(st) << "\"}\n";
+        else std::cout << cmd << " -> " << idevice_status_str(st) << "\n";
+        return st == IDEVICE_OK ? 0 : 1;
+    }
+
+    if (cmd == "sync-audiobook" && argi + 1 < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi]));
+        std::string title = (argi + 2 < argc) ? argv[argi + 2] : "";
+        auto sess = ctx->open_mux(id);
+        idevice_status_t st = sess ? idevice::DataOptimizer::sync_audiobook_m4b(sess, argv[argi + 1], title) : IDEVICE_ERR_IO;
+        std::cout << "sync-audiobook -> " << idevice_status_str(st) << "\n";
+        return st == IDEVICE_OK ? 0 : 1;
+    }
+
+    if (cmd == "afc2-ls" && argi < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi]));
+        std::string path = (argi + 1 < argc) ? argv[argi + 1] : "/";
+        idevice_status_t st = IDEVICE_OK;
+        auto sess = ctx->open_mux(id, &st);
+        auto afc2 = sess ? idevice::RootAndSshTools::connect_afc2(sess, 5000, &st) : nullptr;
+        if (!afc2) { std::cerr << "com.apple.afc2 unavailable (jailbreak required): " << idevice_status_str(st) << "\n"; return 1; }
+        std::vector<std::string> entries;
+        st = afc2->read_directory(path, entries);
+        if (st != IDEVICE_OK) return 1;
+        if (json_mode) {
+            std::cout << "[";
+            for (size_t i = 0; i < entries.size(); ++i) std::cout << (i ? "," : "") << "\"" << json_esc_cli(entries[i]) << "\"";
+            std::cout << "]\n";
+        } else {
+            for (const auto& e : entries) std::cout << "  " << e << "\n";
+        }
+        return 0;
+    }
+
+    if (cmd == "ssh-tunnel" && argi < argc) {
+        uint32_t id = static_cast<uint32_t>(std::stoul(argv[argi]));
+        uint16_t lport = (argi + 1 < argc) ? static_cast<uint16_t>(std::stoul(argv[argi + 1])) : 2222u;
+        auto sess = ctx->open_mux(id);
+        if (!sess) return 1;
+        idevice::UsbSshTunnel tun(sess, 22);
+        if (!tun.start(lport)) { std::cerr << "Failed to bind SSH tunnel port " << lport << "\n"; return 1; }
+        if (json_mode) {
+            std::cout << "{\"local_port\":" << tun.local_port() << ",\"command\":\"" << json_esc_cli(tun.ssh_command()) << "\"}\n";
+            tun.stop();
+            return 0;
+        }
+        std::cout << "USB SSH Tunnel active -> Run: " << tun.ssh_command() << " (Ctrl+C to stop)\n";
+        std::signal(SIGINT, signal_handler);
+        std::signal(SIGTERM, signal_handler);
+        while (!g_stop.load()) std::this_thread::sleep_for(std::chrono::milliseconds(100));
+        tun.stop();
         return 0;
     }
 

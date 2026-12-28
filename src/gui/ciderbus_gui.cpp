@@ -66,8 +66,12 @@
 #include "../protocol/profiles_and_gps.hpp"
 #include "../protocol/recovery.hpp"
 #include "../protocol/screenshotr.hpp"
+#include "../protocol/smart_flash_and_advanced.hpp"
+#include "../protocol/springboard_and_accessibility.hpp"
 #include "../protocol/syslog_relay.hpp"
 #include "../protocol/tether_and_updater.hpp"
+#include "../protocol/toolbox_utilities.hpp"
+#include "../protocol/verification_report.hpp"
 #include "../shell/ciderbus_shell_guid.h"
 #include "../transport/mock_transport.hpp"
 #include "../transport/win_ioctl_transport.hpp"
@@ -79,7 +83,7 @@
 namespace {
 
 constexpr int  IDI_CIDERBUS        = 101;
-constexpr int  kNumTabs            = 8;
+constexpr int  kNumTabs            = 9;
 constexpr UINT WM_APP_TRAY         = WM_APP + 1;
 constexpr UINT WM_APP_HOTPLUG      = WM_APP + 2;
 constexpr UINT WM_APP_LOG          = WM_APP + 3;
@@ -245,7 +249,33 @@ enum ControlId : int {
     IDC_BTN_FLEET_CRASHES  = 972,
     IDC_T7_LBL_TIP2        = 973,
 
-    /* Tab 7: Recovery & DFU */
+    /* Tab 7: 3u Toolbox (v1.6.0 All 13 3uTools Features) */
+    IDC_T8_GRP_CORE        = 1000,
+    IDC_BTN_3U_VERIFY      = 1001,
+    IDC_BTN_3U_HW_QC       = 1002,
+    IDC_BTN_3U_ICONS       = 1003,
+    IDC_BTN_3U_ASSISTIVE   = 1004,
+    IDC_BTN_3U_CLEAN_JUNK  = 1005,
+    IDC_BTN_3U_REBOOT      = 1006,
+    IDC_BTN_3U_SHUTDOWN    = 1007,
+    IDC_BTN_3U_BATCH_ACT   = 1008,
+    IDC_BTN_3U_ERASE_ALL   = 1009,
+    IDC_BTN_3U_RESCUE      = 1010,
+    IDC_T8_LBL_TIP1        = 1011,
+    IDC_T8_GRP_ADV         = 1012,
+    IDC_BTN_3U_SMART_FLASH = 1013,
+    IDC_BTN_3U_GPX_ROUTE   = 1014,
+    IDC_BTN_3U_IPCC        = 1015,
+    IDC_BTN_3U_OTA_BLOCK   = 1016,
+    IDC_BTN_3U_DEDUPE_VCF  = 1017,
+    IDC_BTN_3U_AUDIOBOOK   = 1018,
+    IDC_BTN_3U_COMPRESS    = 1019,
+    IDC_BTN_3U_AFC2_ROOT   = 1020,
+    IDC_BTN_3U_SSH_TUNNEL  = 1021,
+    IDC_BTN_3U_IPA_RESIGN  = 1022,
+    IDC_T8_LBL_TIP2        = 1023,
+
+    /* Tab 8: Recovery & DFU */
     IDC_T4_GRP_REC         = 600,
     IDC_T4_LBL_CMD         = 601,
     IDC_EDIT_REC_CMD       = 602,
@@ -309,6 +339,7 @@ struct AppState {
     bool auto_convert_heic = true;
     bool wifi_sync_state = true;
     bool backup_encrypt_state = false;
+    bool assistive_touch_state = false;
     int  initial_tab = 0;
     int  current_tab = 0;
     std::vector<int> tab_controls[kNumTabs];
@@ -320,6 +351,8 @@ struct AppState {
     std::unique_ptr<idevice::AutoBackupScheduler> auto_backup;
     std::unique_ptr<idevice::TetherBridge> tether;
     std::unique_ptr<idevice::ScreenMirrorSession> mirror;
+    std::unique_ptr<idevice::GpxRouteSimulator> gpx_sim;
+    std::unique_ptr<idevice::UsbSshTunnel> ssh_tunnel;
     std::vector<ProxyRule> proxies;
 
     std::vector<idevice::DeviceDescriptor> devices;
@@ -1090,7 +1123,7 @@ void create_ui(HWND hwnd) {
     add_ctrl("LISTBOX", "", WS_BORDER | WS_VSCROLL | LBS_NOTIFY | LBS_NOINTEGRALHEIGHT,
              24, 56, 790, 76, IDC_LIST_DEVICES, g_app.mono_font);
 
-    /* Win32 8-Tab Control (all 8 tabs fit cleanly on a single row) */
+    /* Win32 9-Tab Control (all 9 tabs fit cleanly on a single row) */
     HWND hTab = add_ctrl(WC_TABCONTROLA, "", TCS_TABS | WS_CLIPSIBLINGS, 12, 150, 814, 296, IDC_TAB_MAIN);
     const char* kTabTitles[kNumTabs] = {
         "Devices",
@@ -1100,6 +1133,7 @@ void create_ui(HWND hwnd) {
         "Backup && Dev",
         "iTunes Sync",
         "Pro Tools",
+        "3u Toolbox",
         "Recovery && DFU"
     };
     for (int i = 0; i < kNumTabs; ++i) {
@@ -1292,24 +1326,57 @@ void create_ui(HWND hwnd) {
     add_ctrl("STATIC", "Zero-dependency FIPS 180-4 SHA-256, PBKDF2, AES-256-CTR, RFC 4918 WebDAV && TSS/SHSH2 built in (XP SP3-Win 11).",
              0, 38, 404, 760, 18, IDC_T7_LBL_TIP2, nullptr, 6);
 
-    /* ================= TAB 7: Recovery & DFU ================= */
-    add_ctrl("BUTTON", "Recovery Mode (iBoot)", BS_GROUPBOX, 24, 186, 790, 114, IDC_T4_GRP_REC, nullptr, 7);
-    add_ctrl("STATIC", "iBoot Cmd/Var:", 0, 38, 214, 92, 18, IDC_T4_LBL_CMD, nullptr, 7);
-    add_ctrl("EDIT", "build-version", WS_BORDER | ES_AUTOHSCROLL, 132, 211, 396, 22, IDC_EDIT_REC_CMD, nullptr, 7);
-    add_ctrl("BUTTON", "Send iBoot Cmd", BS_PUSHBUTTON, 538, 209, 132, 26, IDC_BTN_REC_SEND,   nullptr, 7);
-    add_ctrl("BUTTON", "GetEnv",         BS_PUSHBUTTON, 678, 209, 120, 26, IDC_BTN_REC_GETENV, nullptr, 7);
+    /* ================= TAB 7: 3u Toolbox (v1.6.0 All 13 3uTools Features) ================= */
+    add_ctrl("BUTTON", "Verification Scorecard, Hardware QC, SpringBoard Icons, Accessibility, Power && Junk Cleaner", BS_GROUPBOX,
+             24, 186, 790, 116, IDC_T8_GRP_CORE, nullptr, 7);
+    add_ctrl("BUTTON", "Verification Report",     BS_PUSHBUTTON, 38,  210, 146, 26, IDC_BTN_3U_VERIFY,     nullptr, 7);
+    add_ctrl("BUTTON", "Hardware QC Check",       BS_PUSHBUTTON, 192, 210, 148, 26, IDC_BTN_3U_HW_QC,      nullptr, 7);
+    add_ctrl("BUTTON", "SpringBoard Icons",       BS_PUSHBUTTON, 348, 210, 156, 26, IDC_BTN_3U_ICONS,      nullptr, 7);
+    add_ctrl("BUTTON", "AssistiveTouch",          BS_PUSHBUTTON, 512, 210, 128, 26, IDC_BTN_3U_ASSISTIVE,  nullptr, 7);
+    add_ctrl("BUTTON", "Clean Junk Cache",        BS_PUSHBUTTON, 648, 210, 150, 26, IDC_BTN_3U_CLEAN_JUNK, nullptr, 7);
 
-    add_ctrl("STATIC", "Image File:", 0, 38, 254, 92, 18, IDC_T4_LBL_IMG, nullptr, 7);
-    add_ctrl("EDIT", "", WS_BORDER | ES_AUTOHSCROLL, 132, 251, 396, 22, IDC_EDIT_IMG_PATH, nullptr, 7);
-    add_ctrl("BUTTON", "Browse...",       BS_PUSHBUTTON, 538, 249, 100, 26, IDC_BTN_BROWSE_IMG, nullptr, 7);
-    add_ctrl("BUTTON", "Recovery Upload", BS_PUSHBUTTON, 646, 249, 152, 26, IDC_BTN_REC_UPLOAD, nullptr, 7);
+    add_ctrl("BUTTON", "Reboot Device",           BS_PUSHBUTTON, 38,  246, 146, 26, IDC_BTN_3U_REBOOT,     nullptr, 7);
+    add_ctrl("BUTTON", "Shutdown Device",         BS_PUSHBUTTON, 192, 246, 148, 26, IDC_BTN_3U_SHUTDOWN,   nullptr, 7);
+    add_ctrl("BUTTON", "Batch Activate+Skip",     BS_PUSHBUTTON, 348, 246, 156, 26, IDC_BTN_3U_BATCH_ACT,  nullptr, 7);
+    add_ctrl("BUTTON", "Erase All (No Upd)",      BS_PUSHBUTTON, 512, 246, 128, 26, IDC_BTN_3U_ERASE_ALL,  nullptr, 7);
+    add_ctrl("BUTTON", "Bootloop / DFU Rescue",   BS_PUSHBUTTON, 648, 246, 150, 26, IDC_BTN_3U_RESCUE,     nullptr, 7);
+    add_ctrl("STATIC", "Offline 0-100 authenticity scorecard, repair QC, icon grouping, AssistiveTouch, power/wipe && junk cleaner.",
+             0, 38, 280, 760, 18, IDC_T8_LBL_TIP1, nullptr, 7);
 
-    add_ctrl("BUTTON", "DFU Mode (SecureROM USB DFU 1.1)", BS_GROUPBOX, 24, 310, 790, 116, IDC_T4_GRP_DFU, nullptr, 7);
-    add_ctrl("BUTTON", "DFU Status",     BS_PUSHBUTTON, 38,  340, 150, 28, IDC_BTN_DFU_STATUS, nullptr, 7);
-    add_ctrl("BUTTON", "DFU Send Image", BS_PUSHBUTTON, 198, 340, 160, 28, IDC_BTN_DFU_SEND,   nullptr, 7);
-    add_ctrl("BUTTON", "DFU Abort",      BS_PUSHBUTTON, 368, 340, 140, 28, IDC_BTN_DFU_ABORT,  nullptr, 7);
+    add_ctrl("BUTTON", "Smart Flash, GPX Route Simulator, Carrier (.ipcc), OTA Blocker, Optimizer, AFC2 && IPA Signer", BS_GROUPBOX,
+             24, 308, 790, 126, IDC_T8_GRP_ADV, nullptr, 7);
+    add_ctrl("BUTTON", "Smart Flash IPSW...",     BS_PUSHBUTTON, 38,  332, 146, 26, IDC_BTN_3U_SMART_FLASH, nullptr, 7);
+    add_ctrl("BUTTON", "GPX Route Sim...",        BS_PUSHBUTTON, 192, 332, 148, 26, IDC_BTN_3U_GPX_ROUTE,   nullptr, 7);
+    add_ctrl("BUTTON", "Install Carrier .ipcc",   BS_PUSHBUTTON, 348, 332, 156, 26, IDC_BTN_3U_IPCC,        nullptr, 7);
+    add_ctrl("BUTTON", "Stop iOS OTA (90d)",      BS_PUSHBUTTON, 512, 332, 128, 26, IDC_BTN_3U_OTA_BLOCK,   nullptr, 7);
+    add_ctrl("BUTTON", "Dedupe Contacts .vcf",    BS_PUSHBUTTON, 648, 332, 150, 26, IDC_BTN_3U_DEDUPE_VCF,  nullptr, 7);
+
+    add_ctrl("BUTTON", "Sync Audiobook .m4b",     BS_PUSHBUTTON, 38,  368, 146, 26, IDC_BTN_3U_AUDIOBOOK,   nullptr, 7);
+    add_ctrl("BUTTON", "Compress Photos...",      BS_PUSHBUTTON, 192, 368, 148, 26, IDC_BTN_3U_COMPRESS,    nullptr, 7);
+    add_ctrl("BUTTON", "Browse AFC2 Root /",      BS_PUSHBUTTON, 348, 368, 156, 26, IDC_BTN_3U_AFC2_ROOT,   nullptr, 7);
+    add_ctrl("BUTTON", "SSH Tunnel (:2222)",      BS_PUSHBUTTON, 512, 368, 128, 26, IDC_BTN_3U_SSH_TUNNEL,  nullptr, 7);
+    add_ctrl("BUTTON", "Local IPA Re-Signer...",  BS_PUSHBUTTON, 648, 368, 150, 26, IDC_BTN_3U_IPA_RESIGN,  nullptr, 7);
+    add_ctrl("STATIC", "100% clean-room, offline, zero-telemetry 3uTools alternative for Windows XP SP3-Win 11, Linux && macOS.",
+             0, 38, 404, 760, 18, IDC_T8_LBL_TIP2, nullptr, 7);
+
+    /* ================= TAB 8: Recovery & DFU ================= */
+    add_ctrl("BUTTON", "Recovery Mode (iBoot)", BS_GROUPBOX, 24, 186, 790, 114, IDC_T4_GRP_REC, nullptr, 8);
+    add_ctrl("STATIC", "iBoot Cmd/Var:", 0, 38, 214, 92, 18, IDC_T4_LBL_CMD, nullptr, 8);
+    add_ctrl("EDIT", "build-version", WS_BORDER | ES_AUTOHSCROLL, 132, 211, 396, 22, IDC_EDIT_REC_CMD, nullptr, 8);
+    add_ctrl("BUTTON", "Send iBoot Cmd", BS_PUSHBUTTON, 538, 209, 132, 26, IDC_BTN_REC_SEND,   nullptr, 8);
+    add_ctrl("BUTTON", "GetEnv",         BS_PUSHBUTTON, 678, 209, 120, 26, IDC_BTN_REC_GETENV, nullptr, 8);
+
+    add_ctrl("STATIC", "Image File:", 0, 38, 254, 92, 18, IDC_T4_LBL_IMG, nullptr, 8);
+    add_ctrl("EDIT", "", WS_BORDER | ES_AUTOHSCROLL, 132, 251, 396, 22, IDC_EDIT_IMG_PATH, nullptr, 8);
+    add_ctrl("BUTTON", "Browse...",       BS_PUSHBUTTON, 538, 249, 100, 26, IDC_BTN_BROWSE_IMG, nullptr, 8);
+    add_ctrl("BUTTON", "Recovery Upload", BS_PUSHBUTTON, 646, 249, 152, 26, IDC_BTN_REC_UPLOAD, nullptr, 8);
+
+    add_ctrl("BUTTON", "DFU Mode (SecureROM USB DFU 1.1)", BS_GROUPBOX, 24, 310, 790, 116, IDC_T4_GRP_DFU, nullptr, 8);
+    add_ctrl("BUTTON", "DFU Status",     BS_PUSHBUTTON, 38,  340, 150, 28, IDC_BTN_DFU_STATUS, nullptr, 8);
+    add_ctrl("BUTTON", "DFU Send Image", BS_PUSHBUTTON, 198, 340, 160, 28, IDC_BTN_DFU_SEND,   nullptr, 8);
+    add_ctrl("BUTTON", "DFU Abort",      BS_PUSHBUTTON, 368, 340, 140, 28, IDC_BTN_DFU_ABORT,  nullptr, 8);
     add_ctrl("STATIC", "Tip: Choose an Image File above, select a DFU-mode device, and click DFU Send Image (2048B blocks with live progress).",
-             0, 38, 384, 762, 18, IDC_T4_LBL_DFUTIP, nullptr, 7);
+             0, 38, 384, 762, 18, IDC_T4_LBL_DFUTIP, nullptr, 8);
 
     /* ================= Iconic iTunes-Style Storage Capacity Bar ================= */
     add_ctrl("STATIC", "", SS_OWNERDRAW, 12, 452, 814, 38, IDC_STORAGE_BAR);
@@ -1334,7 +1401,7 @@ void create_ui(HWND hwnd) {
     g_app.nid.uCallbackMessage = WM_APP_TRAY;
     g_app.nid.hIcon            = g_app.icon_small ? g_app.icon_small
                                                   : LoadIconA(nullptr, IDI_APPLICATION);
-    std::strncpy(g_app.nid.szTip, "CiderBus v1.5.0 - Apple Mobile Device Driver & Pro Suite", sizeof(g_app.nid.szTip) - 1);
+    std::strncpy(g_app.nid.szTip, "CiderBus v1.6.0 - Apple Mobile Device Driver & 3u Toolbox", sizeof(g_app.nid.szTip) - 1);
     g_app.tray_added = (Shell_NotifyIconA(NIM_ADD, &g_app.nid) != FALSE);
 
     CheckDlgButton(hwnd, IDC_CHK_HOTPLUG,       BST_CHECKED);
@@ -1346,7 +1413,7 @@ void create_ui(HWND hwnd) {
     SendMessageA(hTab, TCM_SETCURSEL, static_cast<WPARAM>(g_app.initial_tab), 0);
     select_tab(g_app.initial_tab);
 
-    append_log("CiderBus v1.5.0 Control Center started (Auto-Detect + 1:1 iTunes Parity + Pro Tools Suite).");
+    append_log("CiderBus v1.6.0 Control Center started (Auto-Detect + iTunes Parity + Pro Tools + 3u Toolbox).");
     switch_transport(g_app.use_mock);
 }
 
@@ -2912,6 +2979,323 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             append_log(st == IDEVICE_OK ? ("SHA-256 (" + p + ") = " + hex) : "Failed to hash file.");
             return 0;
         }
+        /* Tab 7: 3u Toolbox (v1.6.0 All 13 3uTools Features) */
+        case IDC_BTN_3U_VERIFY: {
+            const auto* dev = get_selected_device();
+            if (!dev) { append_log("Select a Normal-mode device for Verification Report."); return 0; }
+            std::string save = browse_file_dialog(true, "HTML Report (*.html)\0*.html\0JSON (*.json)\0*.json\0", "ciderbus_verification.html");
+            auto ctx = g_app.ctx; uint32_t id = dev->device_id;
+            run_async_task("Verification Report", [ctx, id, save]() {
+                idevice_status_t st = IDEVICE_OK;
+                auto sess = ctx->open_mux(id, &st);
+                idevice::DeviceVerificationReport rep{};
+                if (sess) st = idevice::VerificationEngine::run_verification(sess, rep);
+                if (st == IDEVICE_OK) {
+                    if (!save.empty()) {
+                        bool is_js = (save.size() >= 5 && save.substr(save.size() - 5) == ".json");
+                        std::ofstream f(save, std::ios::binary | std::ios::trunc);
+                        f << (is_js ? idevice::VerificationEngine::verification_to_json(rep)
+                                    : idevice::VerificationEngine::verification_to_html(rep));
+                    }
+                    post_progress(100, "Verification complete");
+                    post_log("=== Verification Scorecard: " + std::to_string(rep.score) + "/100 (" + rep.verdict + ") ===");
+                    post_log("  " + rep.sales_channel + " | " + rep.region_country + " | Factory: " + rep.factory_origin);
+                } else {
+                    post_log("Verification failed: " + std::string(idevice_status_str(st)));
+                }
+            });
+            return 0;
+        }
+        case IDC_BTN_3U_HW_QC: {
+            const auto* dev = get_selected_device();
+            if (!dev) { append_log("Select a Normal-mode device for Hardware QC."); return 0; }
+            auto ctx = g_app.ctx; uint32_t id = dev->device_id;
+            run_async_task("Hardware QC Check", [ctx, id]() {
+                idevice_status_t st = IDEVICE_OK;
+                auto sess = ctx->open_mux(id, &st);
+                idevice::HardwareQcReport qc{};
+                if (sess) st = idevice::VerificationEngine::run_hardware_qc(sess, qc);
+                if (st == IDEVICE_OK) {
+                    post_progress(100, "Hardware QC complete");
+                    post_log("=== Hardware QC: " + std::string(qc.overall_pass ? "PASS" : "FAIL") + " (" +
+                             std::to_string(qc.passed_count) + " pass / " + std::to_string(qc.failed_count) + " fail) ===");
+                    for (const auto& c : qc.checks) {
+                        post_log("  [" + std::string(c.passed ? "PASS" : "FAIL") + "] " + c.subsystem + ": " + c.reading);
+                    }
+                } else {
+                    post_log("Hardware QC failed: " + std::string(idevice_status_str(st)));
+                }
+            });
+            return 0;
+        }
+        case IDC_BTN_3U_ICONS: {
+            const auto* dev = get_selected_device();
+            if (!dev) { append_log("Select a Normal-mode device for SpringBoard Icon Manager."); return 0; }
+            auto ctx = g_app.ctx; uint32_t id = dev->device_id;
+            run_async_task("SpringBoard Icons", [ctx, id]() {
+                idevice_status_t st = IDEVICE_OK;
+                auto sess = ctx->open_mux(id, &st);
+                auto sb = sess ? idevice::SpringBoardClient::connect(sess, 5000, &st) : nullptr;
+                if (sb) {
+                    idevice::SpringBoardLayout lay{};
+                    st = sb->get_icon_state(lay);
+                    if (st == IDEVICE_OK) {
+                        idevice::SpringBoardClient::auto_group_into_folders(lay);
+                        st = sb->set_icon_state(lay);
+                        post_progress(100, "Icons grouped");
+                        post_log("SpringBoard Icons auto-grouped into folders (dock=" + std::to_string(lay.dock.size()) +
+                                 ", pages=" + std::to_string(lay.pages.size()) + ") -> " + idevice_status_str(st));
+                    }
+                }
+                if (st != IDEVICE_OK) post_log("SpringBoard failed: " + std::string(idevice_status_str(st)));
+            });
+            return 0;
+        }
+        case IDC_BTN_3U_ASSISTIVE: {
+            const auto* dev = get_selected_device();
+            if (!dev) { append_log("Select a Normal-mode device to toggle AssistiveTouch."); return 0; }
+            g_app.assistive_touch_state = !g_app.assistive_touch_state;
+            bool target = g_app.assistive_touch_state;
+            auto ctx = g_app.ctx; uint32_t id = dev->device_id;
+            run_async_task("Toggle AssistiveTouch", [ctx, id, target]() {
+                auto sess = ctx->open_mux(id);
+                idevice_status_t st = sess ? idevice::AccessibilityClient::set_feature(sess, "AssistiveTouch", target) : IDEVICE_ERR_IO;
+                post_progress(100, "Accessibility updated");
+                post_log("Accessibility AssistiveTouch=" + std::string(target ? "ON" : "OFF") + " -> " + idevice_status_str(st));
+            });
+            return 0;
+        }
+        case IDC_BTN_3U_CLEAN_JUNK: {
+            const auto* dev = get_selected_device();
+            if (!dev) { append_log("Select a Normal-mode device to clean junk cache."); return 0; }
+            auto ctx = g_app.ctx; uint32_t id = dev->device_id;
+            run_async_task("Clean Junk Cache", [ctx, id]() {
+                auto sess = ctx->open_mux(id);
+                idevice::JunkCleanReport rep{};
+                idevice_status_t st = sess ? idevice::JunkCleaner::scan_or_clean(sess, true, rep) : IDEVICE_ERR_IO;
+                post_progress(100, "Junk cleaned");
+                post_log("Junk Cleaner: removed " + std::to_string(rep.files_removed) + "/" +
+                         std::to_string(rep.files_found) + " files, freed " + std::to_string(rep.bytes_freed) +
+                         " B (" + idevice_status_str(st) + ")");
+            });
+            return 0;
+        }
+        case IDC_BTN_3U_REBOOT:
+        case IDC_BTN_3U_SHUTDOWN: {
+            const auto* dev = get_selected_device();
+            if (!dev) { append_log("Select a Normal-mode device for power control."); return 0; }
+            bool do_reboot = (LOWORD(wp) == IDC_BTN_3U_REBOOT);
+            auto ctx = g_app.ctx; uint32_t id = dev->device_id;
+            run_async_task(do_reboot ? "Reboot Device" : "Shutdown Device", [ctx, id, do_reboot]() {
+                auto sess = ctx->open_mux(id);
+                idevice_status_t st = !sess ? IDEVICE_ERR_IO
+                    : (do_reboot ? idevice::DeviceMaintenanceClient::reboot(sess)
+                                 : idevice::DeviceMaintenanceClient::shutdown(sess));
+                post_progress(100, "Power command sent");
+                post_log(std::string(do_reboot ? "Reboot" : "Shutdown") + " -> " + idevice_status_str(st));
+            });
+            return 0;
+        }
+        case IDC_BTN_3U_BATCH_ACT: {
+            auto ctx = g_app.ctx;
+            std::vector<uint32_t> ids;
+            for (const auto& d : g_app.devices) if (d.mode == IDEVICE_MODE_NORMAL) ids.push_back(d.device_id);
+            run_async_task("Batch Activate + Skip Setup", [ctx, ids]() {
+                auto res = idevice::DeviceMaintenanceClient::batch_activate(ctx, ids, true);
+                post_progress(100, "Batch Activate complete");
+                for (const auto& r : res) post_log("  Device #" + std::to_string(r.device_id) + ": " + r.detail);
+            });
+            return 0;
+        }
+        case IDC_BTN_3U_ERASE_ALL: {
+            const auto* dev = get_selected_device();
+            if (!dev) { append_log("Select a Normal-mode device to erase."); return 0; }
+            if (MessageBoxA(hwnd, "Erase ALL data and settings on this device without upgrading iOS?\nThis cannot be undone.",
+                            "CiderBus Erase All Data", MB_YESNO | MB_ICONWARNING) != IDYES) return 0;
+            auto ctx = g_app.ctx; uint32_t id = dev->device_id;
+            run_async_task("Erase All Data", [ctx, id]() {
+                auto sess = ctx->open_mux(id);
+                idevice_status_t st = sess ? idevice::DeviceMaintenanceClient::erase_all_data(sess, "ERASE") : IDEVICE_ERR_IO;
+                post_progress(100, "Erase command sent");
+                post_log("Erase All Data (no iOS upgrade) -> " + std::string(idevice_status_str(st)));
+            });
+            return 0;
+        }
+        case IDC_BTN_3U_RESCUE: {
+            const auto* dev = get_selected_device();
+            if (!dev) { append_log("Select a device for Bootloop / DFU Rescue."); return 0; }
+            auto ctx = g_app.ctx; uint32_t id = dev->device_id;
+            run_async_task("Bootloop / DFU Rescue", [ctx, id]() {
+                idevice::RescueDiagnosis d{};
+                idevice_status_t st = idevice::SmartFlashEngine::rescue_device(ctx, id, true, d);
+                post_progress(100, "Rescue diagnosis ready");
+                post_log("=== Rescue [" + d.detected_mode + "] (" + idevice_status_str(st) + ") === " + d.recommendation);
+                for (const auto& s : d.dfu_steps) post_log("  " + s);
+            });
+            return 0;
+        }
+        case IDC_BTN_3U_SMART_FLASH: {
+            const auto* dev = get_selected_device();
+            if (!dev) { append_log("Select a device to Smart Flash."); return 0; }
+            std::string ipsw = browse_file_dialog(false, "Apple IPSW (*.ipsw)\0*.ipsw\0All Files (*.*)\0*.*\0");
+            if (ipsw.empty()) return 0;
+            int ans = MessageBoxA(hwnd, "YES = Retain User Data (Update)\nNO = Quick Flash (Clean Wipe)",
+                                  "CiderBus Smart Flash Mode", MB_YESNOCANCEL | MB_ICONQUESTION);
+            if (ans == IDCANCEL) return 0;
+            auto mode = (ans == IDYES) ? idevice::SmartFlashMode::RetainUserData : idevice::SmartFlashMode::QuickFlash;
+            auto ctx = g_app.ctx; uint32_t id = dev->device_id;
+            run_async_task("Smart Flash IPSW", [ctx, id, ipsw, mode]() {
+                idevice_status_t st = idevice::SmartFlashEngine::flash_device(ctx, id, ipsw, mode,
+                    [](int pct, const std::string& stage) { post_progress(pct, stage); });
+                post_log("Smart Flash (" + std::string(idevice::SmartFlashEngine::mode_name(mode)) + ") -> " + idevice_status_str(st));
+            });
+            return 0;
+        }
+        case IDC_BTN_3U_GPX_ROUTE: {
+            if (g_app.gpx_sim && g_app.gpx_sim->is_running()) {
+                g_app.gpx_sim->stop();
+                SetDlgItemTextA(hwnd, IDC_BTN_3U_GPX_ROUTE, "GPX Route Sim...");
+                append_log("GPX Virtual Location route playback stopped.");
+                return 0;
+            }
+            const auto* dev = get_selected_device();
+            if (!dev) { append_log("Select a Normal-mode device for GPX Route Simulation."); return 0; }
+            std::string gpx = browse_file_dialog(false, "GPX Route (*.gpx)\0*.gpx\0All Files (*.*)\0*.*\0");
+            std::vector<idevice::GpxWaypoint> pts;
+            if (!gpx.empty()) (void)idevice::GpxRouteSimulator::load_gpx_file(gpx, pts);
+            if (pts.empty()) pts = idevice::GpxRouteSimulator::favorite_presets();
+            auto sess = g_app.ctx->open_mux(dev->device_id);
+            if (!sess) { append_log("Failed to open USBMux session for GPX Simulator."); return 0; }
+            g_app.gpx_sim = std::make_unique<idevice::GpxRouteSimulator>(sess);
+            if (g_app.gpx_sim->start_route(pts, 15.0, true, 500)) {
+                SetDlgItemTextA(hwnd, IDC_BTN_3U_GPX_ROUTE, "Stop GPX Sim");
+                append_log("GPX Route Simulator started (" + std::to_string(pts.size()) + " waypoints at 15 km/h).");
+            }
+            return 0;
+        }
+        case IDC_BTN_3U_IPCC: {
+            const auto* dev = get_selected_device();
+            if (!dev) { append_log("Select a Normal-mode device to install Carrier Bundle (.ipcc)."); return 0; }
+            std::string p = browse_file_dialog(false, "Carrier Bundle (*.ipcc)\0*.ipcc\0All Files (*.*)\0*.*\0");
+            if (p.empty()) return 0;
+            auto ctx = g_app.ctx; uint32_t id = dev->device_id;
+            run_async_task("Install Carrier .ipcc", [ctx, id, p]() {
+                auto sess = ctx->open_mux(id);
+                idevice::CarrierBundleInfo info{};
+                idevice_status_t st = sess ? idevice::CarrierBundleClient::install_ipcc(sess, p, &info) : IDEVICE_ERR_IO;
+                post_progress(100, "Carrier bundle updated");
+                post_log("Carrier Bundle (" + info.carrier_name + " v" + info.bundle_version + ") -> " + idevice_status_str(st));
+            });
+            return 0;
+        }
+        case IDC_BTN_3U_OTA_BLOCK: {
+            const auto* dev = get_selected_device();
+            if (!dev) { append_log("Select a Normal-mode device to install 90-day OTA Deferral profile."); return 0; }
+            auto ctx = g_app.ctx; uint32_t id = dev->device_id;
+            run_async_task("Install OTA Blocker", [ctx, id]() {
+                auto sess = ctx->open_mux(id);
+                idevice_status_t st = sess ? idevice::OtaBlockerClient::install_ota_blocker(sess, 90) : IDEVICE_ERR_IO;
+                post_progress(100, "OTA Deferral installed");
+                post_log("Stop iOS OTA Updates (90-day deferral profile) -> " + std::string(idevice_status_str(st)));
+            });
+            return 0;
+        }
+        case IDC_BTN_3U_DEDUPE_VCF: {
+            std::string in_v = browse_file_dialog(false, "vCard Contacts (*.vcf)\0*.vcf\0All Files (*.*)\0*.*\0");
+            if (in_v.empty()) return 0;
+            std::string out_v = browse_file_dialog(true, "Merged vCard (*.vcf)\0*.vcf\0", "contacts_deduped.vcf");
+            if (out_v.empty()) return 0;
+            idevice::ContactDedupeStats stats{};
+            idevice_status_t st = idevice::DataOptimizer::deduplicate_vcards(in_v, out_v, stats);
+            append_log("Contact Deduplicator: " + std::to_string(stats.input_contacts) + " -> " +
+                       std::to_string(stats.unique_contacts) + " unique (" + std::to_string(stats.duplicates_merged) +
+                       " merged) [" + idevice_status_str(st) + "]");
+            return 0;
+        }
+        case IDC_BTN_3U_AUDIOBOOK: {
+            const auto* dev = get_selected_device();
+            if (!dev) { append_log("Select a Normal-mode device to sync .m4b audiobook."); return 0; }
+            std::string p = browse_file_dialog(false, "Audiobook (*.m4b)\0*.m4b\0All Files (*.*)\0*.*\0");
+            if (p.empty()) return 0;
+            auto ctx = g_app.ctx; uint32_t id = dev->device_id;
+            run_async_task("Sync Audiobook .m4b", [ctx, id, p]() {
+                auto sess = ctx->open_mux(id);
+                idevice_status_t st = sess ? idevice::DataOptimizer::sync_audiobook_m4b(sess, p) : IDEVICE_ERR_IO;
+                post_progress(100, "Audiobook synced");
+                post_log("Audiobook .m4b sync -> " + std::string(idevice_status_str(st)));
+            });
+            return 0;
+        }
+        case IDC_BTN_3U_COMPRESS: {
+            std::string src_f = browse_file_dialog(false, "Pick any photo in source folder\0*.jpg;*.jpeg;*.heic\0All Files (*.*)\0*.*\0");
+            if (src_f.empty()) return 0;
+            auto slash = src_f.find_last_of("/\\");
+            std::string src_dir = (slash == std::string::npos) ? "." : src_f.substr(0, slash);
+            std::string out_dir = src_dir + "\\CiderBus_Compressed";
+            std::string bak_dir = src_dir + "\\CiderBus_Originals";
+            idevice::PhotoCompressStats stats{};
+            idevice_status_t st = idevice::DataOptimizer::compress_photo_batch(src_dir, out_dir, bak_dir, stats);
+            append_log("Photo Compressor: " + std::to_string(stats.photos_processed) + " photos, saved " +
+                       std::to_string(stats.bytes_saved) + " B -> " + out_dir + " (" + idevice_status_str(st) + ")");
+            return 0;
+        }
+        case IDC_BTN_3U_AFC2_ROOT: {
+            const auto* dev = get_selected_device();
+            if (!dev) { append_log("Select a Normal-mode device to browse AFC2 Root (/)."); return 0; }
+            auto ctx = g_app.ctx; uint32_t id = dev->device_id;
+            run_async_task("Browse AFC2 Root", [ctx, id]() {
+                idevice_status_t st = IDEVICE_OK;
+                auto sess = ctx->open_mux(id, &st);
+                auto afc2 = sess ? idevice::RootAndSshTools::connect_afc2(sess, 5000, &st) : nullptr;
+                if (!afc2) {
+                    post_log("AFC2 Root (/) unavailable (device not jailbroken with afc2): " + std::string(idevice_status_str(st)));
+                    return;
+                }
+                std::vector<std::string> entries;
+                st = afc2->read_directory("/", entries);
+                post_progress(100, "AFC2 listed");
+                std::string joined;
+                for (const auto& e : entries) joined += e + "  ";
+                post_log("AFC2 Root (/): " + joined);
+            });
+            return 0;
+        }
+        case IDC_BTN_3U_SSH_TUNNEL: {
+            if (g_app.ssh_tunnel && g_app.ssh_tunnel->is_running()) {
+                g_app.ssh_tunnel->stop();
+                SetDlgItemTextA(hwnd, IDC_BTN_3U_SSH_TUNNEL, "SSH Tunnel (:2222)");
+                append_log("USB SSH Tunnel stopped.");
+                return 0;
+            }
+            const auto* dev = get_selected_device();
+            if (!dev) { append_log("Select a Normal-mode device to start USB SSH Tunnel."); return 0; }
+            auto sess = g_app.ctx->open_mux(dev->device_id);
+            if (!sess) { append_log("Failed to open USBMux session for SSH tunnel."); return 0; }
+            g_app.ssh_tunnel = std::make_unique<idevice::UsbSshTunnel>(sess, 22);
+            if (g_app.ssh_tunnel->start(2222)) {
+                SetDlgItemTextA(hwnd, IDC_BTN_3U_SSH_TUNNEL, "Stop SSH Tunnel");
+                append_log("USB SSH Tunnel active -> Run: " + g_app.ssh_tunnel->ssh_command());
+            } else {
+                append_log("Failed to bind USB SSH Tunnel on port 2222.");
+            }
+            return 0;
+        }
+        case IDC_BTN_3U_IPA_RESIGN: {
+            std::string in_ipa = browse_file_dialog(false, "iOS App (*.ipa)\0*.ipa\0All Files (*.*)\0*.*\0");
+            if (in_ipa.empty()) return 0;
+            std::string prov = browse_file_dialog(false, "Mobile Provision (*.mobileprovision)\0*.mobileprovision\0All Files (*.*)\0*.*\0");
+            std::string out_ipa = browse_file_dialog(true, "Signed IPA (*.ipa)\0*.ipa\0", "resigned_app.ipa");
+            if (out_ipa.empty()) return 0;
+            idevice::IpaResignOptions opts;
+            opts.input_ipa_path       = in_ipa;
+            opts.output_ipa_path      = out_ipa;
+            opts.mobileprovision_path = prov;
+            idevice::IpaResignResult res{};
+            idevice_status_t st = idevice::IpaResigner::resign_ipa(opts, res);
+            append_log("Local IPA Re-Signer -> " + res.output_ipa_path + " (sealed " + std::to_string(res.files_sealed) +
+                       " files, " + std::to_string(res.output_bytes) + " B, " + idevice_status_str(st) + ")");
+            return 0;
+        }
         case IDC_BTN_CLEAR_LOG:
             SetDlgItemTextA(hwnd, IDC_EDIT_LOG, "");
             return 0;
@@ -2953,6 +3337,8 @@ LRESULT CALLBACK wnd_proc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
     case WM_DESTROY:
         g_app.shutting_down.store(true);
         stop_syslog_stream();
+        if (g_app.gpx_sim) g_app.gpx_sim->stop();
+        if (g_app.ssh_tunnel) g_app.ssh_tunnel->stop();
         if (g_app.mirror) g_app.mirror->stop();
         if (g_app.auto_backup) g_app.auto_backup->stop();
         if (g_app.tether) g_app.tether->stop();
@@ -3012,7 +3398,7 @@ int WINAPI WinMain(HINSTANCE hInst, HINSTANCE, LPSTR lpCmdLine, int nCmdShow) {
 
     HWND hwnd = CreateWindowExA(
         0, "CiderBusMainWnd",
-        "CiderBus v1.5.0 - Apple Mobile Device Driver, iTunes Parity & Pro Tools",
+        "CiderBus v1.6.0 - Apple Mobile Device Driver, Pro Tools & 3u Toolbox",
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
         CW_USEDEFAULT, CW_USEDEFAULT, 848, 720,
         nullptr, nullptr, hInst, nullptr);

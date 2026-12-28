@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.20)
-project(ciderbus VERSION 1.5.0 LANGUAGES C CXX)
+project(ciderbus VERSION 1.6.0 LANGUAGES C CXX)
 
 set(CMAKE_C_STANDARD 11)
 set(CMAKE_C_STANDARD_REQUIRED ON)
@@ -83,6 +83,10 @@ set(IDEVICE_CORE_SOURCES
     src/protocol/backup_vault.cpp
     src/protocol/fleet_and_tools.cpp
     src/protocol/tether_and_updater.cpp
+    src/protocol/verification_report.cpp
+    src/protocol/springboard_and_accessibility.cpp
+    src/protocol/toolbox_utilities.cpp
+    src/protocol/smart_flash_and_advanced.cpp
     src/protocol/mobilebackup2.cpp
     src/protocol/house_arrest.cpp
     src/protocol/screenshotr.cpp
@@ -274,6 +278,7 @@ if(IDEVICE_BUILD_TESTS)
     idevice_add_test(test_v13_features       tests/test_v13_features.cpp)
     idevice_add_test(test_v14_features       tests/test_v14_features.cpp)
     idevice_add_test(test_v15_features       tests/test_v15_features.cpp)
+    idevice_add_test(test_v16_features       tests/test_v16_features.cpp)
 
     if(WIN32)
         idevice_add_test(test_shell_namespace tests/test_shell_namespace.cpp)
